@@ -1,0 +1,2064 @@
+<!doctype html>
+<!--
+  ROOM COPILOT — live AI commentary for in-person conversations
+  ==============================================================
+
+  WHAT THIS IS
+    A single, self-contained web page. Open it in Chrome (desktop or Android),
+    press Start, and it:
+      1. captures the room microphone,
+      2. streams the audio to Deepgram for live transcription with speaker labels,
+      3. after every finished sentence, asks a fast, cheap model (Claude Haiku 5.5)
+         "is a note worthwhile right now?" (the GATE),
+      4. when the gate says yes, asks Claude Opus 5.5 to write the note and streams
+         it onto a card in the feed (the COMMENTER),
+      5. keeps a running NOTES LEDGER (Haiku) so earlier threads stay in view, and
+         runs a periodic CONNECTION PASS (Opus) that looks across the whole
+         conversation for links, contradictions and unanswered questions,
+      6. annotates transcript lines with TONE HINTS: free cues measured locally
+         (pauses, pace, loudness, filler words) and, optionally, an audio tone
+         model (Gemini) that listens to each sentence for sarcasm, hesitation, etc.
+
+  THIS FILE IS GENERATED
+    The editable source is src/room-copilot.src.html. build/build.mjs bundles the
+    official Anthropic TypeScript SDK (@anthropic-ai/sdk) and inlines it where the
+    SDK_BUNDLE placeholder sits below, producing room-copilot.html. Edit the
+    source, then run `npm run build`.
+
+  SECURITY NOTE
+    API keys are kept in this browser's localStorage and the page calls the APIs
+    directly from the browser. That is fine for personal use on your own device;
+    do not share a copy of the page with your keys in it, and set spending limits
+    on the keys. See README.md.
+
+  CODE MAP (search for the "=== n." banners)
+     1. Constants: models, prices, presets, frequency levels
+     2. Settings & storage (localStorage, all wrapped in try/catch)
+     3. App state
+     4. UI helpers & rendering
+     5. Settings panel wiring
+    5b. Saved instruction sets (save / load / delete / export / import)
+     6. Audio capture (AudioWorklet -> 16 kHz PCM + ring buffer)
+     7. Deepgram streaming transcription
+     8. Turning Deepgram words into transcript lines + local tone cues
+     9. Optional audio tone analysis (Gemini)
+    10. Claude: client, prompts, gate, commenter, ledger, connection pass
+    11. Scheduler: when each Claude job runs
+    12. Usage & cost meter
+    13. Session persistence & export
+    14. Demo mode (no microphone / Deepgram needed)
+    15. Start / stop, wake lock, init
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Room Copilot</title>
+<style>
+  /* ---------- Design tokens (light default, dark via OS setting) ---------- */
+  :root {
+    --bg: #f6f5f2; --surface: #ffffff; --surface-2: #efede8; --border: #dedad2;
+    --text: #1d1c1a; --text-2: #5f5b54; --accent: #c2410c; --accent-text: #ffffff;
+    --ok: #15803d; --warn: #b45309; --err: #b91c1c;
+    --k-question: #2563eb; --k-connection: #7c3aed; --k-challenge: #dc2626;
+    --k-gap: #d97706; --k-commitment: #059669; --k-tone: #db2777;
+    --k-fact: #0891b2; --k-insight: #4b5563; --k-ask: #c2410c;
+    --radius: 12px; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 2px 8px rgba(0,0,0,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14161a; --surface: #1c1f24; --surface-2: #252930; --border: #333841;
+      --text: #ecebe8; --text-2: #a3a09a; --accent: #f97316; --accent-text: #14161a;
+      --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
+      --k-question: #60a5fa; --k-connection: #a78bfa; --k-challenge: #f87171;
+      --k-gap: #fbbf24; --k-commitment: #34d399; --k-tone: #f472b6;
+      --k-fact: #22d3ee; --k-insight: #9ca3af; --k-ask: #fb923c;
+      --shadow: 0 1px 2px rgba(0,0,0,.4);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14161a; --surface: #1c1f24; --surface-2: #252930; --border: #333841;
+    --text: #ecebe8; --text-2: #a3a09a; --accent: #f97316; --accent-text: #14161a;
+    --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
+    --k-question: #60a5fa; --k-connection: #a78bfa; --k-challenge: #f87171;
+    --k-gap: #fbbf24; --k-commitment: #34d399; --k-tone: #f472b6;
+    --k-fact: #22d3ee; --k-insight: #9ca3af; --k-ask: #fb923c;
+    --shadow: 0 1px 2px rgba(0,0,0,.4);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%; overflow-x: hidden;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  /* ---------- Header ---------- */
+  header {
+    position: sticky; top: 0; z-index: 10; background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    padding: max(8px, env(safe-area-inset-top)) 16px 8px;
+  }
+  .bar { max-width: 760px; margin: 0 auto; display: flex; align-items: center; gap: 8px; }
+  .brand { font-weight: 650; letter-spacing: -.01em; margin-right: auto; white-space: nowrap; }
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); border-radius: 999px;
+    padding: 7px 14px; min-height: 38px; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .btn.icon { padding: 7px 10px; }
+  .status {
+    max-width: 760px; margin: 6px auto 0; font-size: 13px; color: var(--text-2);
+    display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-2); display: inline-block; margin-right: 5px; }
+  .dot.live { background: var(--err); animation: pulse 1.6s infinite; }
+  .dot.demo { background: var(--warn); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .composing { color: var(--accent); }
+
+  /* ---------- Feed ---------- */
+  main { max-width: 760px; margin: 0 auto; padding: 12px 16px 120px; }
+  .empty { color: var(--text-2); text-align: center; padding: 48px 8px; }
+  .empty p { margin: .4em 0; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--kc, var(--k-insight));
+    border-radius: var(--radius); box-shadow: var(--shadow); padding: 10px 12px 8px; margin-bottom: 10px;
+  }
+  .card.pinned { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .card .meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+  .card .kind { color: var(--kc); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+  .card .text { margin-top: 3px; font-size: 17px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .card .text.streaming::after { content: "▍"; color: var(--accent); animation: pulse 1s infinite; }
+  .card .actions { margin-left: auto; display: flex; gap: 2px; }
+  .card .actions button { border: 0; background: none; color: var(--text-2); padding: 2px 6px; border-radius: 6px; font-size: 13px; }
+  .card .actions button:hover { background: var(--surface-2); }
+  .card.error { --kc: var(--err); }
+
+  /* ---------- Ask bar (bottom) ---------- */
+  .askbar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; background: var(--bg);
+    border-top: 1px solid var(--border); padding: 8px 16px max(8px, env(safe-area-inset-bottom));
+  }
+  .askbar form { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; }
+  .askbar input {
+    flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--surface);
+    border-radius: 999px; padding: 8px 14px;
+  }
+
+  /* ---------- Drawers (settings + transcript) ---------- */
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); z-index: 20;
+    background: var(--surface); border-left: 1px solid var(--border); box-shadow: -4px 0 24px rgba(0,0,0,.15);
+    transform: translateX(105%); transition: transform .2s ease; display: flex; flex-direction: column;
+  }
+  .drawer.open { transform: none; }
+  .drawer-head {
+    display: flex; align-items: center; gap: 8px; padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+    border-bottom: 1px solid var(--border); font-weight: 650;
+  }
+  .drawer-head .btn { margin-left: auto; }
+  .drawer-body { overflow-y: auto; padding: 12px 16px 40px; flex: 1; }
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 15; display: none; }
+  .scrim.open { display: block; }
+
+  fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px 12px; margin: 0 0 14px; }
+  legend { font-weight: 650; padding: 0 4px; }
+  label { display: block; font-size: 14px; margin: 8px 0 4px; }
+  .hint { font-size: 12.5px; color: var(--text-2); margin: 2px 0 6px; }
+  textarea, input[type=text], input[type=password], input[type=number], select {
+    width: 100%; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 8px 10px;
+  }
+  textarea { min-height: 84px; resize: vertical; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--border); background: var(--bg); border-radius: 999px; padding: 5px 11px; font-size: 14px; }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 8px 0; }
+  .check input { margin-top: 3px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); }
+  details summary { cursor: pointer; font-weight: 600; margin: 4px 0; }
+  .usage { font-size: 13px; color: var(--text-2); }
+  .usage table { width: 100%; border-collapse: collapse; }
+  .usage td { padding: 2px 0; }
+  .usage td:last-child { text-align: right; }
+
+  /* Transcript drawer */
+  .tline { padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 15px; overflow-wrap: anywhere; }
+  .tline .who { font-weight: 650; }
+  .tline .ts { color: var(--text-2); font-size: 12px; margin-right: 6px; }
+  .tline .cues { display: block; font-size: 12px; color: var(--k-tone); }
+  .interim { color: var(--text-2); font-style: italic; padding: 6px 0; }
+
+  /* Toasts */
+  .toasts { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 30; width: min(520px, calc(100vw - 32px)); }
+  .toast { background: var(--text); color: var(--bg); padding: 9px 14px; border-radius: 10px; margin-top: 6px; font-size: 14px; box-shadow: var(--shadow); }
+  .toast.err { background: var(--err); color: #fff; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="bar">
+    <span class="brand">Room Copilot</span>
+    <button class="btn primary" id="btnStart" title="Start / stop listening">● Start</button>
+    <button class="btn icon" id="btnTranscript" title="Show live transcript" aria-label="Transcript">☰</button>
+    <button class="btn icon" id="btnSettings" title="Instructions & settings" aria-label="Settings">⚙</button>
+  </div>
+  <div class="status" id="status">
+    <span><span class="dot" id="dot"></span><span id="stateText">Idle</span></span>
+    <span id="clock">0:00</span>
+    <span id="costText" title="Estimated spend this session">$0.00</span>
+    <span id="composing" class="composing" hidden>✎ thinking…</span>
+  </div>
+</header>
+
+<main id="feed">
+  <div class="empty" id="emptyState">
+    <p><strong>Notes from the AI appear here.</strong></p>
+    <p>Set your instructions in ⚙, then press <strong>Start</strong>.</p>
+    <p class="hint">No microphone or Deepgram key yet? Try <em>⚙ → Advanced → Run demo conversation</em>.</p>
+  </div>
+</main>
+
+<div class="askbar">
+  <form id="askForm" autocomplete="off">
+    <input id="askInput" type="text" placeholder="Ask about the conversation…" aria-label="Ask the copilot">
+    <button class="btn primary" type="submit" id="btnAsk">Ask</button>
+  </form>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<!-- ===================== Settings drawer ===================== -->
+<aside class="drawer" id="settingsDrawer" aria-label="Settings">
+  <div class="drawer-head">Instructions & settings <button class="btn" data-close>Done</button></div>
+  <div class="drawer-body">
+
+    <fieldset id="setsBox">
+      <legend>Saved instruction sets</legend>
+      <div class="hint">Save everything in the next two sections (presets, instructions, frequency, background, speaker names, tone options) under a name, and load it next time. API keys are never included.</div>
+      <label for="setSelect">Load a saved set</label>
+      <select id="setSelect"></select>
+      <div class="hint" id="setStatus" aria-live="polite"></div>
+      <label for="setName">Save current settings as</label>
+      <div class="row">
+        <input type="text" id="setName" placeholder="Name, e.g. Board meeting" autocomplete="off">
+        <button class="btn primary" type="button" id="btnSaveSet" style="flex:0 0 auto">Save</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" type="button" id="btnDeleteSet">Delete</button>
+        <button class="btn" type="button" id="btnExportSets" title="Download all sets as a file, e.g. to move them to your phone">⇩ Export</button>
+        <button class="btn" type="button" id="btnImportSets" title="Load sets from an exported file">⇧ Import</button>
+      </div>
+      <input type="file" id="importSetsFile" accept="application/json,.json" hidden>
+    </fieldset>
+
+    <fieldset>
+      <legend>What should the AI give you?</legend>
+      <div class="hint">Tap any combination. Your own instructions below take priority.</div>
+      <div class="chips" id="presetChips"></div>
+      <label for="instructions">Your instructions & constraints</label>
+      <textarea id="instructions" placeholder="e.g. Focus on risks to the launch date. Ignore small talk. Keep each note under 25 words."></textarea>
+      <label for="frequency">How often should it speak? <span id="frequencyLabel"></span></label>
+      <input type="range" id="frequency" min="1" max="5" step="1">
+      <div class="row">
+        <div>
+          <label for="maxWords">Max words per note</label>
+          <input type="number" id="maxWords" min="10" max="150" step="5">
+        </div>
+        <div>
+          <label for="connectionMinutes">Connection pass (min, 0 = off)</label>
+          <input type="number" id="connectionMinutes" min="0" max="30" step="1">
+        </div>
+      </div>
+      <label for="background">Background (optional)</label>
+      <div class="hint">Agenda, goals, who's who. The AI reads this with every note.</div>
+      <textarea id="background" placeholder="e.g. Weekly launch sync. Alex = PM, Priya = eng lead, Sam = QA. Goal: decide whether to ship on the 15th."></textarea>
+      <label for="speakerNames">Speaker names</label>
+      <div class="hint">Deepgram labels voices Speaker 1, 2, 3… Map them once you know who's who, e.g. <code>1=Alex, 2=Priya</code>.</div>
+      <input type="text" id="speakerNames" placeholder="1=Alex, 2=Priya, 3=Sam">
+    </fieldset>
+
+    <fieldset>
+      <legend>Tone</legend>
+      <label class="check"><input type="checkbox" id="toneHints"> <span>Tone hints from the audio (free): long pauses, cut-ins, fast/slow speech, louder/quieter, filler words.</span></label>
+      <label class="check"><input type="checkbox" id="toneAudio"> <span>Audio tone analysis (Gemini, extra cost): listens to each sentence for sarcasm, hesitation, irritation… Needs a Gemini API key.</span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>API keys</legend>
+      <div class="hint">Stored only in this browser on this device. Set a spending limit on each key.</div>
+      <label for="anthropicKey">Anthropic API key</label>
+      <input type="password" id="anthropicKey" placeholder="sk-ant-…" autocomplete="off">
+      <label for="deepgramKey">Deepgram API key</label>
+      <input type="password" id="deepgramKey" placeholder="Deepgram key" autocomplete="off">
+      <label for="geminiKey">Gemini API key (only for audio tone analysis)</label>
+      <input type="password" id="geminiKey" placeholder="optional" autocomplete="off">
+    </fieldset>
+
+    <fieldset>
+      <legend>Session</legend>
+      <div class="usage" id="usageBox"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="btnExport">⇩ Export</button>
+        <button class="btn" id="btnNewSession">New session</button>
+      </div>
+    </fieldset>
+
+    <details>
+      <summary>Advanced</summary>
+      <fieldset>
+        <legend>Models</legend>
+        <label for="commentModel">Commentary model</label>
+        <input type="text" id="commentModel">
+        <label for="commentEffort">Commentary effort</label>
+        <select id="commentEffort">
+          <option value="low">low (fastest notes)</option>
+          <option value="medium">medium</option>
+          <option value="high">high (slower, deeper)</option>
+        </select>
+        <label for="gateModel">Gate & ledger model</label>
+        <input type="text" id="gateModel">
+        <label for="geminiModel">Gemini tone model</label>
+        <input type="text" id="geminiModel">
+        <label for="deepgramModel">Deepgram model / language</label>
+        <div class="row"><input type="text" id="deepgramModel"><input type="text" id="language"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Display</legend>
+        <label for="theme">Theme</label>
+        <select id="theme"><option value="">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      </fieldset>
+      <fieldset>
+        <legend>Demo</legend>
+        <div class="hint">Plays a scripted meeting through the full Claude pipeline. Needs only the Anthropic key, no microphone or Deepgram.</div>
+        <button class="btn" id="btnDemo">▶ Run demo conversation</button>
+      </fieldset>
+      <fieldset>
+        <legend>Endpoint overrides (testing only)</legend>
+        <div class="hint">Leave blank for the real services.</div>
+        <label for="anthropicBaseURL">Anthropic base URL</label><input type="text" id="anthropicBaseURL">
+        <label for="deepgramURL">Deepgram WebSocket URL</label><input type="text" id="deepgramURL">
+        <label for="geminiBaseURL">Gemini base URL</label><input type="text" id="geminiBaseURL">
+      </fieldset>
+    </details>
+  </div>
+</aside>
+
+<!-- ===================== Transcript drawer ===================== -->
+<aside class="drawer" id="transcriptDrawer" aria-label="Transcript">
+  <div class="drawer-head">Live transcript <button class="btn" data-close>Close</button></div>
+  <div class="drawer-body">
+    <div id="transcriptList"></div>
+    <div class="interim" id="interim"></div>
+    <details style="margin-top:14px">
+      <summary>Notes ledger (AI's running summary)</summary>
+      <pre id="ledgerView" style="white-space:pre-wrap;font:13px/1.4 ui-monospace,monospace"></pre>
+    </details>
+  </div>
+</aside>
+
+<div class="toasts" id="toasts"></div>
+
+<!-- Anthropic TypeScript SDK, bundled by build/build.mjs. Exposes window.AnthropicSDK.Anthropic -->
+<script>/*__ANTHROPIC_SDK_BUNDLE__*/</script>
+
+<script>
+"use strict";
+
+/* =========================================================================
+ * === 1. CONSTANTS
+ * ========================================================================= */
+
+/** Default model IDs. Editable in Settings → Advanced. */
+const DEFAULT_COMMENT_MODEL = "claude-opus-5-5";   // writes the notes the user sees
+const DEFAULT_GATE_MODEL    = "claude-haiku-5-5";  // fast "should we speak?" check + ledger
+const DEFAULT_GEMINI_MODEL  = "gemini-2.5-flash";  // optional audio tone model (verify current name)
+
+/**
+ * Prices in USD per million tokens, used ONLY for the on-screen cost estimate.
+ * Figures as of late 2026; check current pricing. Unknown models fall back to Opus prices.
+ */
+const PRICES = {
+  "claude-opus-5-5":   { in: 4.00, out: 20.00, cacheRead: 0.20, cacheWrite: 5.00 },
+  "claude-sonnet-5-5": { in: 2.00, out: 10.00, cacheRead: 0.10, cacheWrite: 2.50 },
+  "claude-haiku-5-5":  { in: 0.10, out: 0.50,  cacheRead: 0.01, cacheWrite: 0.125 },
+};
+/** Deepgram streaming estimate: ~$0.0048/min Nova-3 (current list price) + ~$0.002/min diarization. */
+const DEEPGRAM_USD_PER_MIN = 0.0068;
+
+/** Audio pipeline constants. Deepgram receives 16 kHz mono 16-bit PCM ("linear16"). */
+const SAMPLE_RATE = 16000;
+const RING_SECONDS = 180;          // keep the last 3 minutes of audio for tone clips & loudness
+
+/** Transcript lines are grouped into fixed chunks so older chunks stay byte-identical
+ *  between requests and can be served from Claude's prompt cache (much cheaper). */
+const CHUNK_LINES = 25;
+
+/** How many recent lines the gate sees (it also sees the ledger, which covers older material). */
+const GATE_CONTEXT_LINES = 40;
+
+/** The AI's earlier notes included in each request, so it doesn't repeat itself. */
+const RECENT_NOTES_IN_PROMPT = 12;
+
+/**
+ * Presets: building blocks for "what kind of input do I want".
+ * Each one's `text` is inserted verbatim into the commentary model's system prompt.
+ */
+const PRESETS = {
+  questions:   { label: "Follow-up questions", text: "Suggest sharp follow-up questions that would deepen understanding or expose assumptions. Phrase them so the user could ask them aloud." },
+  connections: { label: "Connections & contradictions", text: "Link what is said now to earlier points: recurring themes, contradictions between earlier and later statements, ideas that combine, questions that were never answered." },
+  commitments: { label: "Commitments & open items", text: "Track who agreed to do what and by when. Flag vague commitments (no owner or no date) and decisions that were implied but never confirmed." },
+  devil:       { label: "Devil's advocate", text: "Challenge the prevailing view with the strongest counter-argument or overlooked risk." },
+  gaps:        { label: "Gaps & blind spots", text: "Point out missing information, unstated assumptions, perspectives nobody has raised, and people who have not spoken." },
+  tone:        { label: "Tone & dynamics", text: "Notice tone and group dynamics: sarcasm, hesitation, tension, someone being talked over, agreement that sounds reluctant. Treat tone cues as hints and say how sure you are." },
+  facts:       { label: "Fact check", text: "Flag factual claims that look wrong or need a source, and say briefly what to verify." },
+  coach:       { label: "Coach me", text: "Coach the user on how they are communicating: clarity, listening, whether they are dominating or holding back, and what to say next." },
+};
+const DEFAULT_PRESETS = ["questions", "connections", "commitments"];
+
+/**
+ * Frequency levels (the "How often should it speak?" slider).
+ *  - cooldownSec: minimum gap between automatic notes; during the cooldown the gate
+ *    isn't even called, which also saves money. "Ask" always bypasses it.
+ *  - guidance: inserted into the prompts so the models calibrate how picky to be.
+ */
+const FREQUENCY = {
+  1: { label: "only when important", cooldownSec: 180, guidance: "Speak only for something genuinely important that the people in the room would regret missing. Most of the time, stay silent." },
+  2: { label: "sparing",            cooldownSec: 90,  guidance: "Speak only when you have a clearly valuable, non-obvious point." },
+  3: { label: "balanced",           cooldownSec: 45,  guidance: "Speak when you have a useful, specific point. Skip small talk and the obvious." },
+  4: { label: "active",             cooldownSec: 20,  guidance: "Comment fairly often when there is something useful, but never repeat yourself." },
+  5: { label: "chatty",             cooldownSec: 8,   guidance: "Comment frequently; modest observations are welcome, but never repeat yourself." },
+};
+
+/** Note categories. The gate picks one; each gets a colour in the feed. */
+const KINDS = ["question", "connection", "challenge", "gap", "commitment", "tone", "fact", "insight"];
+
+/** Words Deepgram emits for hesitations when filler_words=true. */
+const FILLER_RE = /^(uh|um|uhm|umm|er|erm|hmm|mm|mhm|uh-huh)[.,!?]*$/i;
+
+
+/* =========================================================================
+ * === 2. SETTINGS & STORAGE
+ * Everything persists in localStorage, so keys and instructions survive closing
+ * and reopening the page, as long as it's opened from the same address (origin).
+ * Every storage access is wrapped in try/catch: private windows or blocked site
+ * data can make it throw, and the app must still work (just without memory).
+ * ========================================================================= */
+
+const SETTINGS_KEY = "roomCopilot.settings.v1";
+const SESSION_KEY  = "roomCopilot.session.v1";
+
+const DEFAULT_SETTINGS = {
+  anthropicKey: "", deepgramKey: "", geminiKey: "",
+  presets: DEFAULT_PRESETS.slice(),
+  instructions: "",
+  frequency: 3,
+  maxWords: 40,
+  connectionMinutes: 4,
+  background: "",
+  speakerNames: "",
+  toneHints: true,
+  toneAudio: false,
+  commentModel: DEFAULT_COMMENT_MODEL,
+  commentEffort: "low",
+  gateModel: DEFAULT_GATE_MODEL,
+  geminiModel: DEFAULT_GEMINI_MODEL,
+  deepgramModel: "nova-3",
+  language: "en",
+  theme: "",
+  activeSet: "",          // name of the saved instruction set currently in use ("" = none)
+  anthropicBaseURL: "", deepgramURL: "", geminiBaseURL: "",
+};
+
+function storageGet(key) {
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; }
+  catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+  catch { return false; }
+}
+function storageRemove(key) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
+
+/** The live settings object (S). Missing fields are filled from defaults, so new
+ *  settings added in later versions don't break old saved data. */
+const S = Object.assign({}, DEFAULT_SETTINGS, storageGet(SETTINGS_KEY) || {});
+function saveSettings() { storageSet(SETTINGS_KEY, S); }
+
+/** "1=Alex, 2=Priya" → { "1": "Alex", "2": "Priya" } */
+function parseSpeakerNames(str) {
+  const map = {};
+  for (const part of String(str || "").split(/[,;\n]/)) {
+    const m = part.match(/^\s*(\d+)\s*[=:]\s*(.+?)\s*$/);
+    if (m) map[m[1]] = m[2];
+  }
+  return map;
+}
+/** Deepgram speakers are 0-based; people think 1-based. */
+function speakerName(speakerIdx) {
+  const n = speakerIdx + 1;
+  return parseSpeakerNames(S.speakerNames)[String(n)] || `Speaker ${n}`;
+}
+
+
+/* =========================================================================
+ * === 3. APP STATE
+ * ========================================================================= */
+
+/**
+ * session: everything about the current conversation. Saved to localStorage
+ * every few seconds, so an accidental reload doesn't lose the meeting.
+ *   lines[]    { id, speaker, text, start, end, wordCount, fillers, rms, cues[], tone }
+ *              start/end are seconds since the session clock started.
+ *   notes[]    { id, kind, text, t, trigger, pinned, dismissed }
+ *   ledger     the running notes summary (plain text)
+ *   usage      token / minute counters for the cost meter
+ *   elapsedBefore  seconds accumulated in earlier Start/Stop runs of this session
+ */
+function newSession() {
+  return {
+    lines: [], notes: [], ledger: "",
+    usage: { models: {}, deepgramSeconds: 0, geminiCalls: 0 },
+    elapsedBefore: 0,
+    nextId: 1,
+  };
+}
+let session = Object.assign(newSession(), storageGet(SESSION_KEY) || {});
+
+/** Runtime-only state (not persisted). */
+const rt = {
+  mode: "idle",          // "idle" | "live" | "demo"
+  runStartedAt: 0,       // performance.now() when the current run started
+  audio: null,           // see startAudio()
+  dg: null,              // see startDeepgram()
+  wakeLock: null,
+  demoTimer: null,
+  timers: [],
+  activeJobs: 0,         // Claude jobs in flight (drives the "thinking…" indicator)
+};
+
+/** Seconds since the session started (continues across Start/Stop). */
+function sessionNow() {
+  if (rt.mode === "idle") return session.elapsedBefore;
+  return session.elapsedBefore + (performance.now() - rt.runStartedAt) / 1000;
+}
+
+
+/* =========================================================================
+ * === 4. UI HELPERS & RENDERING
+ * ========================================================================= */
+
+const $ = (sel) => document.querySelector(sel);
+
+/** Small DOM builder: el("div", {class: "x"}, "text", childNode) */
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "style") node.style.cssText = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children) if (c != null) node.append(c.nodeType ? c : String(c));
+  return node;
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function toast(msg, isError = false, ms = 4500) {
+  const t = el("div", { class: "toast" + (isError ? " err" : "") }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+/** Header status line. */
+function renderStatus() {
+  const dot = $("#dot");
+  dot.className = "dot" + (rt.mode === "live" ? " live" : rt.mode === "demo" ? " demo" : "");
+  $("#stateText").textContent = rt.mode === "live" ? "Listening" : rt.mode === "demo" ? "Demo" : "Idle";
+  $("#btnStart").textContent = rt.mode === "idle" ? "● Start" : "■ Stop";
+  $("#clock").textContent = fmtTime(sessionNow());
+  $("#costText").textContent = "$" + estimateCost().total.toFixed(2);
+  $("#composing").hidden = rt.activeJobs === 0;
+}
+
+/* ---- Feed cards ---- */
+
+const cardEls = new Map(); // note.id → card element
+
+/** Build (or rebuild) one note card. */
+function buildCard(note) {
+  const kind = note.kind || "insight";
+  const card = el("article", {
+    class: "card" + (note.pinned ? " pinned" : "") + (kind === "error" ? " error" : ""),
+    style: `--kc: var(--k-${KINDS.includes(kind) ? kind : kind === "ask" ? "ask" : "insight"})`,
+    "data-id": note.id,
+  },
+    el("div", { class: "meta" },
+      el("span", { class: "kind" }, kind === "ask" ? "answer" : kind),
+      el("span", {}, fmtTime(note.t)),
+      note.trigger === "connection" ? el("span", {}, "· connection pass") : null,
+      el("span", { class: "actions" },
+        el("button", { title: "Copy", onclick: () => copyText(note.text) }, "⧉"),
+        el("button", { title: note.pinned ? "Unpin" : "Pin to top", onclick: () => { note.pinned = !note.pinned; renderFeed(); persistSoon(); } }, note.pinned ? "★" : "☆"),
+        el("button", { title: "Dismiss", onclick: () => { note.dismissed = true; renderFeed(); persistSoon(); } }, "✕"),
+      ),
+    ),
+    el("div", { class: "text" + (note.streaming ? " streaming" : "") }, note.text),
+  );
+  return card;
+}
+
+/** Full feed render: pinned first, then newest first. */
+function renderFeed() {
+  const feed = $("#feed");
+  const visible = session.notes.filter((n) => !n.dismissed);
+  $("#emptyState").hidden = visible.length > 0;
+  const ordered = [
+    ...visible.filter((n) => n.pinned).reverse(),
+    ...visible.filter((n) => !n.pinned).reverse(),
+  ];
+  for (const c of cardEls.values()) c.remove();
+  cardEls.clear();
+  for (const note of ordered) {
+    const c = buildCard(note);
+    cardEls.set(note.id, c);
+    feed.append(c);
+  }
+}
+
+/** Cheap update of a single card's text while it streams. */
+function updateCardText(note) {
+  const c = cardEls.get(note.id);
+  if (!c) return renderFeed();
+  const t = c.querySelector(".text");
+  t.textContent = note.text;
+  t.classList.toggle("streaming", !!note.streaming);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast("Copied"); }
+  catch { toast("Copy failed", true); }
+}
+
+/* ---- Transcript drawer ---- */
+
+function cueText(line) {
+  const parts = [];
+  if (S.toneHints && line.cues && line.cues.length) parts.push(...line.cues);
+  if (line.tone) parts.push(line.tone);
+  return parts.join("; ");
+}
+
+function renderTranscriptLine(line) {
+  const cues = cueText(line);
+  return el("div", { class: "tline", "data-id": line.id },
+    el("span", { class: "ts" }, fmtTime(line.start)),
+    el("span", { class: "who" }, speakerName(line.speaker) + ": "),
+    line.text,
+    cues ? el("span", { class: "cues" }, cues) : null,
+  );
+}
+
+function renderTranscript() {
+  const list = $("#transcriptList");
+  list.replaceChildren(...session.lines.map(renderTranscriptLine));
+  $("#ledgerView").textContent = session.ledger || "(builds up after the first few minutes)";
+}
+
+function appendTranscriptLine(line) {
+  $("#transcriptList").append(renderTranscriptLine(line));
+  if ($("#transcriptDrawer").classList.contains("open")) {
+    const body = $("#transcriptDrawer .drawer-body");
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+function refreshTranscriptLine(line) {
+  const old = $(`#transcriptList [data-id="${line.id}"]`);
+  if (old) old.replaceWith(renderTranscriptLine(line));
+}
+
+/* ---- Drawers ---- */
+
+function openDrawer(id) {
+  closeDrawers();
+  $(id).classList.add("open");
+  $("#scrim").classList.add("open");
+  if (id === "#transcriptDrawer") {
+    renderTranscript();
+    const body = $("#transcriptDrawer .drawer-body");
+    body.scrollTop = body.scrollHeight;
+  }
+  if (id === "#settingsDrawer") renderUsage();
+}
+function closeDrawers() {
+  document.querySelectorAll(".drawer").forEach((d) => d.classList.remove("open"));
+  $("#scrim").classList.remove("open");
+}
+
+
+/* =========================================================================
+ * === 5. SETTINGS PANEL WIRING
+ * Simple two-way binding: every input with an id matching a key of S writes
+ * back to S and saves immediately. Prompts are rebuilt from S on every request,
+ * so changes take effect on the very next note.
+ * ========================================================================= */
+
+function applyTheme() {
+  if (S.theme) document.documentElement.setAttribute("data-theme", S.theme);
+  else document.documentElement.removeAttribute("data-theme");
+}
+
+/** Settings fields that have an input element with the same id. */
+const BOUND_FIELDS = ["instructions", "frequency", "maxWords", "connectionMinutes", "background", "speakerNames",
+  "toneHints", "toneAudio", "anthropicKey", "deepgramKey", "geminiKey", "commentModel", "commentEffort",
+  "gateModel", "geminiModel", "deepgramModel", "language", "theme", "anthropicBaseURL", "deepgramURL", "geminiBaseURL"];
+
+/** Copy S → every input and preset chip (used at start-up and after loading a saved set). */
+function syncSettingsUI() {
+  for (const id of BOUND_FIELDS) {
+    const input = document.getElementById(id);
+    if (input.type === "checkbox") input.checked = !!S[id];
+    else input.value = S[id] ?? "";
+  }
+  document.querySelectorAll("#presetChips .chip").forEach((chip) => {
+    chip.setAttribute("aria-pressed", String(S.presets.includes(chip.dataset.preset)));
+  });
+  renderFrequencyLabel();
+}
+
+function initSettingsUI() {
+  // Preset chips
+  const chips = $("#presetChips");
+  for (const [key, p] of Object.entries(PRESETS)) {
+    const chip = el("button", { class: "chip", type: "button", "aria-pressed": "false", "data-preset": key }, p.label);
+    chip.addEventListener("click", () => {
+      const on = !S.presets.includes(key);
+      S.presets = on ? [...S.presets, key] : S.presets.filter((k) => k !== key);
+      chip.setAttribute("aria-pressed", String(on));
+      saveSettings();
+      renderSetStatus();
+    });
+    chips.append(chip);
+  }
+
+  // Text / number / select / checkbox fields bound by id: write back to S on every change
+  for (const id of BOUND_FIELDS) {
+    const input = document.getElementById(id);
+    input.addEventListener(input.type === "checkbox" ? "change" : "input", () => {
+      let v = input.type === "checkbox" ? input.checked : input.value;
+      if (input.type === "number" || input.type === "range") v = Number(v);
+      if (typeof v === "string" && /Key$|URL$|Model$/.test(id)) v = v.trim();
+      S[id] = v;
+      saveSettings();
+      if (id === "frequency") renderFrequencyLabel();
+      if (id === "theme") applyTheme();
+      if (id === "speakerNames" || id === "toneHints") renderTranscript();
+      if (/^anthropic/.test(id)) claudeClient = null; // rebuild client with new key / URL
+      if (SET_FIELDS.includes(id)) renderSetStatus();
+    });
+  }
+  syncSettingsUI();
+  initInstructionSets();
+}
+
+function renderFrequencyLabel() {
+  $("#frequencyLabel").textContent = "— " + (FREQUENCY[S.frequency] || FREQUENCY[3]).label;
+}
+
+
+/* =========================================================================
+ * === 5b. SAVED INSTRUCTION SETS
+ * A set is a named snapshot of the SET_FIELDS below: everything that shapes
+ * WHAT the AI says, but never API keys, models or endpoints. Sets live in
+ * localStorage under their own key, so they survive "New session" and reloads.
+ *
+ *   Load:    pick from the dropdown → fields are filled in and take effect on
+ *            the next note (works mid-conversation too).
+ *   Save:    type a name → Save. Re-using the loaded set's name updates it;
+ *            using another existing name asks before replacing it.
+ *   Status:  under the dropdown, shows whether the current settings still match
+ *            the loaded set or have unsaved changes.
+ *   Export / Import: a small JSON file, to move sets between devices (e.g.
+ *            laptop → phone) or keep a backup. Import merges by name.
+ * ========================================================================= */
+
+const SETS_KEY = "roomCopilot.instructionSets.v1";
+const SET_FIELDS = ["presets", "instructions", "frequency", "maxWords", "connectionMinutes",
+  "background", "speakerNames", "toneHints", "toneAudio"];
+
+/** name → { ...SET_FIELDS, savedAt } */
+let instructionSets = storageGet(SETS_KEY) || {};
+function saveSets() { storageSet(SETS_KEY, instructionSets); }
+
+/** Copy of the current S values for the set fields. */
+function snapshotSet() {
+  const out = {};
+  for (const f of SET_FIELDS) out[f] = Array.isArray(S[f]) ? [...S[f]] : S[f];
+  return out;
+}
+
+/**
+ * Validate a set that came from storage or an imported file: keep only known
+ * fields with the right types, so a hand-edited or old file can't break the app.
+ */
+function cleanSet(raw) {
+  const set = {};
+  if (!raw || typeof raw !== "object") return null;
+  if (Array.isArray(raw.presets)) set.presets = raw.presets.filter((k) => PRESETS[k]);
+  for (const f of ["instructions", "background", "speakerNames"]) if (typeof raw[f] === "string") set[f] = raw[f];
+  if (Number.isFinite(+raw.frequency)) set.frequency = Math.min(5, Math.max(1, Math.round(+raw.frequency)));
+  if (Number.isFinite(+raw.maxWords)) set.maxWords = Math.min(150, Math.max(10, +raw.maxWords));
+  if (Number.isFinite(+raw.connectionMinutes)) set.connectionMinutes = Math.min(30, Math.max(0, +raw.connectionMinutes));
+  for (const f of ["toneHints", "toneAudio"]) if (typeof raw[f] === "boolean") set[f] = raw[f];
+  if (typeof raw.savedAt === "string") set.savedAt = raw.savedAt;
+  return set;
+}
+
+function setMatchesCurrent(name) {
+  const set = instructionSets[name];
+  if (!set) return false;
+  return SET_FIELDS.every((f) => !(f in set) || JSON.stringify(set[f]) === JSON.stringify(S[f]));
+}
+
+function renderSets() {
+  const names = Object.keys(instructionSets).sort((a, b) => a.localeCompare(b));
+  if (S.activeSet && !instructionSets[S.activeSet]) S.activeSet = "";
+  $("#setSelect").replaceChildren(
+    el("option", { value: "" }, names.length ? "— choose a saved set —" : "— no saved sets yet —"),
+    ...names.map((n) => el("option", { value: n }, n)),
+  );
+  $("#setSelect").value = S.activeSet;
+  $("#setName").value = S.activeSet;
+  $("#btnDeleteSet").disabled = !S.activeSet;
+  $("#btnExportSets").disabled = !names.length;
+  renderSetStatus();
+}
+
+function renderSetStatus() {
+  const status = $("#setStatus");
+  if (!S.activeSet) { status.textContent = ""; return; }
+  status.textContent = setMatchesCurrent(S.activeSet)
+    ? `Using “${S.activeSet}”.`
+    : `Using “${S.activeSet}”, with unsaved changes. Press Save to update it.`;
+}
+
+function loadSet(name) {
+  const set = instructionSets[name];
+  if (!set) return;
+  if (S.activeSet && S.activeSet !== name && !setMatchesCurrent(S.activeSet) &&
+      !confirm(`Discard your unsaved changes to “${S.activeSet}” and load “${name}”?`)) {
+    $("#setSelect").value = S.activeSet;
+    return;
+  }
+  for (const f of SET_FIELDS) if (f in set) S[f] = Array.isArray(set[f]) ? [...set[f]] : set[f];
+  S.activeSet = name;
+  saveSettings();
+  syncSettingsUI();
+  renderSets();
+  renderTranscript(); // speaker names / tone-hint display may have changed
+  toast(`Loaded “${name}”`);
+}
+
+function saveSetAs(rawName) {
+  const name = String(rawName || "").trim().slice(0, 60);
+  if (!name) { toast("Type a name for the set first.", true); $("#setName").focus(); return; }
+  if (instructionSets[name] && name !== S.activeSet && !confirm(`Replace the saved set “${name}”?`)) return;
+  const isUpdate = !!instructionSets[name];
+  instructionSets[name] = Object.assign(snapshotSet(), { savedAt: new Date().toISOString() });
+  S.activeSet = name;
+  saveSets();
+  saveSettings();
+  renderSets();
+  toast(isUpdate ? `Updated “${name}”` : `Saved “${name}”`);
+}
+
+function deleteActiveSet() {
+  const name = S.activeSet;
+  if (!name || !confirm(`Delete the saved set “${name}”? Your current settings stay as they are.`)) return;
+  delete instructionSets[name];
+  S.activeSet = "";
+  saveSets();
+  saveSettings();
+  renderSets();
+  toast(`Deleted “${name}”`);
+}
+
+function exportSets() {
+  const file = { app: "room-copilot", type: "instruction-sets", version: 1, exportedAt: new Date().toISOString(), sets: instructionSets };
+  downloadFile(`room-copilot-instruction-sets-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(file, null, 2), "application/json");
+}
+
+async function importSets(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    const sets = data?.type === "instruction-sets" ? data.sets : null;
+    if (!sets || typeof sets !== "object") throw new Error("not an instruction-sets file");
+    let added = 0, replaced = 0;
+    for (const [rawName, raw] of Object.entries(sets)) {
+      const name = String(rawName).trim().slice(0, 60);
+      const set = cleanSet(raw);
+      if (!name || !set) continue;
+      if (instructionSets[name]) replaced++; else added++;
+      instructionSets[name] = set;
+    }
+    saveSets();
+    renderSets();
+    toast(`Imported ${added + replaced} set${added + replaced === 1 ? "" : "s"}${replaced ? ` (${replaced} replaced)` : ""}.`);
+  } catch (err) {
+    toast("That file couldn't be imported: " + err.message, true);
+  }
+}
+
+function initInstructionSets() {
+  // Re-validate whatever is in storage (defensive against older or hand-edited data)
+  for (const [name, raw] of Object.entries(instructionSets)) {
+    const set = cleanSet(raw);
+    if (set) instructionSets[name] = set; else delete instructionSets[name];
+  }
+  $("#setSelect").addEventListener("change", (e) => { if (e.target.value) loadSet(e.target.value); });
+  $("#btnSaveSet").addEventListener("click", () => saveSetAs($("#setName").value));
+  $("#setName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveSetAs($("#setName").value); } });
+  $("#btnDeleteSet").addEventListener("click", deleteActiveSet);
+  $("#btnExportSets").addEventListener("click", exportSets);
+  $("#btnImportSets").addEventListener("click", () => $("#importSetsFile").click());
+  $("#importSetsFile").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) importSets(f);
+    e.target.value = ""; // allow importing the same file again
+  });
+  renderSets();
+}
+
+
+/* =========================================================================
+ * === 6. AUDIO CAPTURE
+ * Microphone → AudioWorklet → 16 kHz mono Int16 PCM in ~100 ms chunks.
+ * Each chunk is (a) sent to Deepgram and (b) written into a ring buffer that
+ * holds the last RING_SECONDS of audio. The ring buffer lets us measure each
+ * sentence's loudness and cut audio clips for the optional tone model.
+ *
+ * Sample counting: rt.audio.totalSamples counts every sample produced since
+ * Start. Deepgram's word timestamps are seconds since *its* stream began, so
+ * we remember the sample count when each Deepgram connection opened
+ * (dg.streamStartSample) and convert: absoluteSample = start + t * 16000.
+ * ========================================================================= */
+
+/**
+ * The worklet runs on the audio thread. It downsamples whatever rate the device
+ * delivers (usually 48 kHz) to 16 kHz by averaging blocks of samples (adequate
+ * for speech), converts to Int16 and posts ~100 ms chunks to the main thread.
+ * Kept as a string so the whole app stays a single file (loaded via a Blob URL).
+ */
+const WORKLET_SOURCE = `
+class PcmDownsampler extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.ratio = sampleRate / ${SAMPLE_RATE};
+    this.acc = 0; this.accN = 0; this.pos = 0;
+    this.out = new Int16Array(${SAMPLE_RATE / 10}); this.outN = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.acc += ch[i]; this.accN++; this.pos += 1;
+      if (this.pos >= this.ratio) {
+        this.pos -= this.ratio;
+        const v = Math.max(-1, Math.min(1, this.acc / this.accN));
+        this.out[this.outN++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        this.acc = 0; this.accN = 0;
+        if (this.outN === this.out.length) {
+          this.port.postMessage(this.out.buffer, [this.out.buffer]);
+          this.out = new Int16Array(${SAMPLE_RATE / 10}); this.outN = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("pcm-downsampler", PcmDownsampler);
+`;
+
+async function startAudio(onChunk) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("This browser can't access the microphone here. Use Chrome, and open the page over https:// or localhost.");
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      // Auto gain helps pick up quieter, farther-away voices in a room. Trade-off: it
+      // evens out volume, so the "louder/quieter than usual" cue is less sensitive.
+      autoGainControl: true,
+    },
+  });
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const source = ctx.createMediaStreamSource(stream);
+  // The processing node must be connected toward the destination to keep running in
+  // some browsers; a muted gain node prevents the microphone from playing out loud.
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  mute.connect(ctx.destination);
+
+  const audio = {
+    stream, ctx, node: null,
+    ring: new Int16Array(SAMPLE_RATE * RING_SECONDS),
+    totalSamples: 0,
+  };
+  /** Every 16 kHz Int16 chunk goes through here: ring buffer, then the caller. */
+  const handleChunk = (chunk) => {
+    const ring = audio.ring;
+    for (let i = 0; i < chunk.length; i++) ring[(audio.totalSamples + i) % ring.length] = chunk[i];
+    audio.totalSamples += chunk.length;
+    onChunk(chunk);
+  };
+
+  // Preferred: AudioWorklet (runs off the main thread). Its code must be loaded from a
+  // URL. A Blob URL works over http(s), but when the page is opened straight from disk
+  // (file://) Chrome refuses Blob-URL worklets, so we also try a data: URL. If both
+  // fail, fall back to the older ScriptProcessorNode, which works everywhere.
+  let loaded = false;
+  for (const makeUrl of [
+    () => URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: "application/javascript" })),
+    () => "data:application/javascript;base64," + btoa(WORKLET_SOURCE),
+  ]) {
+    try { await ctx.audioWorklet.addModule(makeUrl()); loaded = true; break; }
+    catch (err) { console.warn("AudioWorklet load attempt failed:", err?.message || err); }
+  }
+
+  if (loaded) {
+    const node = new AudioWorkletNode(ctx, "pcm-downsampler");
+    node.port.onmessage = (e) => handleChunk(new Int16Array(e.data));
+    source.connect(node); node.connect(mute);
+    audio.node = node;
+  } else {
+    // Fallback: same downsampling as the worklet, on the main thread.
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const ratio = ctx.sampleRate / SAMPLE_RATE;
+    let acc = 0, accN = 0, pos = 0, out = new Int16Array(SAMPLE_RATE / 10), outN = 0;
+    node.onaudioprocess = (e) => {
+      const ch = e.inputBuffer.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) {
+        acc += ch[i]; accN++; pos += 1;
+        if (pos >= ratio) {
+          pos -= ratio;
+          const v = Math.max(-1, Math.min(1, acc / accN));
+          out[outN++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+          acc = 0; accN = 0;
+          if (outN === out.length) { handleChunk(out); out = new Int16Array(SAMPLE_RATE / 10); outN = 0; }
+        }
+      }
+    };
+    source.connect(node); node.connect(mute);
+    audio.node = node;
+  }
+  if (ctx.state === "suspended") await ctx.resume();
+  return audio;
+}
+
+function stopAudio(audio) {
+  if (!audio) return;
+  try { if (audio.node.port) audio.node.port.onmessage = null; else audio.node.onaudioprocess = null; audio.node.disconnect(); } catch {}
+  try { audio.stream.getTracks().forEach((t) => t.stop()); } catch {}
+  try { audio.ctx.close(); } catch {}
+}
+
+/** Copy samples [from, to) out of the ring buffer; null if no longer held. */
+function ringSlice(audio, from, to) {
+  if (!audio) return null;
+  from = Math.max(0, Math.floor(from)); to = Math.min(audio.totalSamples, Math.floor(to));
+  if (to <= from || audio.totalSamples - from > audio.ring.length) return null;
+  const out = new Int16Array(to - from);
+  for (let i = 0; i < out.length; i++) out[i] = audio.ring[(from + i) % audio.ring.length];
+  return out;
+}
+
+/** Root-mean-square loudness of a PCM clip (0…1). */
+function rms(pcm) {
+  if (!pcm || !pcm.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = pcm[i] / 32768; sum += v * v; }
+  return Math.sqrt(sum / pcm.length);
+}
+
+
+/* =========================================================================
+ * === 7. DEEPGRAM STREAMING TRANSCRIPTION
+ * One WebSocket; we send raw PCM and receive JSON messages:
+ *   { type: "Results", is_final, speech_final, channel.alternatives[0].words[] }
+ *   { type: "UtteranceEnd" }  (sent after utterance_end_ms of silence)
+ * Interim (not final) results are shown greyed in the transcript drawer.
+ * Final words are buffered until the speaker pauses (speech_final or
+ * UtteranceEnd), then turned into transcript lines.
+ *
+ * Browsers can't set headers on WebSockets, so Deepgram accepts the key as a
+ * WebSocket subprotocol: new WebSocket(url, ["token", KEY]).
+ * ========================================================================= */
+
+function deepgramUrl() {
+  const base = S.deepgramURL || "wss://api.deepgram.com/v1/listen";
+  const params = new URLSearchParams({
+    model: S.deepgramModel || "nova-3",
+    language: S.language || "en",
+    encoding: "linear16", sample_rate: String(SAMPLE_RATE), channels: "1",
+    punctuate: "true", smart_format: "true",
+    diarize: "true",          // speaker labels
+    filler_words: "true",     // keep "um"/"uh": used as a hesitation cue
+    interim_results: "true",  // live partial text
+    endpointing: "400",       // ms of silence that ends a phrase (speech_final)
+    utterance_end_ms: "1200", // backup end-of-utterance signal
+    vad_events: "true",
+  });
+  return `${base}?${params}`;
+}
+
+function startDeepgram() {
+  const dg = {
+    ws: null, finalWords: [], interim: "", streamStartSample: 0,
+    closedByUs: false, reconnects: 0, keepAlive: null, pendingAudio: [],
+    everOpened: false,   // did any connection in this run succeed? (distinguishes bad key vs. dropped network)
+  };
+
+  const connect = () => {
+    dg.streamStartSample = rt.audio ? rt.audio.totalSamples : 0;
+    const ws = new WebSocket(deepgramUrl(), ["token", S.deepgramKey]);
+    ws.binaryType = "arraybuffer";
+    dg.ws = ws;
+
+    ws.onopen = () => {
+      dg.reconnects = 0;
+      dg.everOpened = true;
+      // Flush audio captured while connecting (timestamps stay aligned because
+      // streamStartSample was recorded before these samples were produced).
+      for (const c of dg.pendingAudio) ws.send(c);
+      dg.pendingAudio = [];
+      // KeepAlive stops Deepgram from closing the socket during long silences.
+      clearInterval(dg.keepAlive);
+      dg.keepAlive = setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "KeepAlive" })); }, 8000);
+    };
+
+    ws.onmessage = (ev) => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "Results") {
+        const alt = msg.channel?.alternatives?.[0];
+        if (!alt) return;
+        if (msg.is_final) {
+          for (const w of alt.words || []) {
+            dg.finalWords.push({
+              word: w.punctuated_word || w.word,
+              raw: w.word,
+              speaker: w.speaker ?? 0,
+              // Convert Deepgram-relative seconds → absolute session seconds
+              start: (dg.streamStartSample / SAMPLE_RATE) + w.start + rt.audioClockOffset,
+              end: (dg.streamStartSample / SAMPLE_RATE) + w.end + rt.audioClockOffset,
+              absStartSample: dg.streamStartSample + w.start * SAMPLE_RATE,
+              absEndSample: dg.streamStartSample + w.end * SAMPLE_RATE,
+            });
+          }
+          dg.interim = "";
+          if (msg.speech_final) flushUtterance(dg);
+        } else {
+          dg.interim = alt.transcript || "";
+        }
+        $("#interim").textContent = dg.interim ? "… " + dg.interim : "";
+      } else if (msg.type === "UtteranceEnd") {
+        flushUtterance(dg);
+      }
+    };
+
+    ws.onerror = () => { /* onclose handles recovery */ };
+    ws.onclose = (ev) => {
+      clearInterval(dg.keepAlive);
+      flushUtterance(dg);
+      if (dg.closedByUs || rt.mode !== "live") return;
+      // A bad key or bad parameter makes Deepgram reject the handshake (HTTP 401/400),
+      // which browsers report only as close code 1006 before the socket ever opened.
+      // If the very first connection never opened, it's configuration, not network:
+      // stop and say so instead of retrying. 1008 = policy violation (also auth).
+      if (!dg.everOpened || ev.code === 1008 || ev.code === 4001 || ev.code === 4003) {
+        toast("Deepgram refused the connection. Check the Deepgram API key in ⚙ (and the model/language under Advanced).", true, 8000);
+        stopSession();
+        return;
+      }
+      dg.reconnects++;
+      if (dg.reconnects > 5) { toast("Lost the transcription connection. Press Start to retry.", true, 8000); stopSession(); return; }
+      const delay = Math.min(8000, 500 * 2 ** dg.reconnects);
+      toast(`Transcription reconnecting (attempt ${dg.reconnects})…`);
+      setTimeout(() => { if (rt.mode === "live") connect(); }, delay);
+    };
+  };
+
+  dg.send = (chunk) => {
+    // Called for every ~100 ms audio chunk
+    session.usage.deepgramSeconds += chunk.length / SAMPLE_RATE;
+    if (dg.ws && dg.ws.readyState === 1) dg.ws.send(chunk.buffer);
+    else if (dg.pendingAudio.length < 100) dg.pendingAudio.push(chunk.buffer); // ~10 s max
+  };
+  dg.close = () => {
+    dg.closedByUs = true;
+    clearInterval(dg.keepAlive);
+    try { if (dg.ws?.readyState === 1) dg.ws.send(JSON.stringify({ type: "CloseStream" })); } catch {}
+    setTimeout(() => { try { dg.ws?.close(); } catch {} }, 600); // let final results arrive
+  };
+
+  connect();
+  return dg;
+}
+
+
+/* =========================================================================
+ * === 8. WORDS → TRANSCRIPT LINES + LOCAL TONE CUES
+ * When a pause ends an utterance, buffered final words are split wherever the
+ * speaker label changes, giving one line per speaker turn. Each line gets
+ * "cues": free, locally measured signals that help Claude read tone:
+ *   - "after 3.1s silence"   long gap before answering (hesitation, discomfort)
+ *   - "cut in"               new speaker started immediately after an unfinished sentence
+ *   - "speaking fast/slowly" vs this speaker's own average pace
+ *   - "louder/quieter than usual" vs the session's typical loudness
+ *   - "hesitant (3 fillers)" many um/uh
+ * They're hints, and the prompt tells Claude to treat them that way.
+ * ========================================================================= */
+
+/** Per-speaker pace stats and loudness history, for "than usual" comparisons. */
+const paceStats = new Map(); // speaker → { sum, n }
+const loudness = [];         // rms of recent lines
+
+function flushUtterance(dg) {
+  const words = dg.finalWords;
+  if (!words.length) return;
+  dg.finalWords = [];
+  // Split into runs of the same speaker
+  let run = [words[0]];
+  const runs = [run];
+  for (let i = 1; i < words.length; i++) {
+    if (words[i].speaker !== run[0].speaker) { run = [words[i]]; runs.push(run); }
+    else run.push(words[i]);
+  }
+  for (const r of runs) {
+    addLine({
+      speaker: r[0].speaker,
+      text: r.map((w) => w.word).join(" "),
+      start: r[0].start,
+      end: r[r.length - 1].end,
+      wordCount: r.filter((w) => !FILLER_RE.test(w.raw)).length,
+      fillers: r.filter((w) => FILLER_RE.test(w.raw)).length,
+      rms: rms(ringSlice(rt.audio, r[0].absStartSample, r[r.length - 1].absEndSample)),
+      absStartSample: r[0].absStartSample,
+      absEndSample: r[r.length - 1].absEndSample,
+    });
+  }
+}
+
+function computeCues(line, prev) {
+  const cues = [];
+  if (prev) {
+    const gap = line.start - prev.end;
+    if (gap >= 2.5) cues.push(`after ${gap.toFixed(1)}s silence`);
+    else if (prev.speaker !== line.speaker && gap < 0.15 && !/[.?!…]["')\]]?$/.test(prev.text)) cues.push("cut in");
+  }
+  // Pace (words per minute) relative to the same speaker's average
+  const dur = Math.max(0.4, line.end - line.start);
+  if (line.wordCount >= 5) {
+    const wpm = (line.wordCount / dur) * 60;
+    const st = paceStats.get(line.speaker) || { sum: 0, n: 0 };
+    if (st.n >= 3) {
+      const ratio = wpm / (st.sum / st.n);
+      if (ratio > 1.35) cues.push("speaking fast");
+      else if (ratio < 0.7) cues.push("speaking slowly");
+    }
+    st.sum += wpm; st.n++; paceStats.set(line.speaker, st);
+  }
+  // Loudness relative to the session's median
+  if (line.rms > 0) {
+    if (loudness.length >= 4) {
+      const sorted = [...loudness].sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      if (line.rms > median * 1.6) cues.push("louder than usual");
+      else if (line.rms < median * 0.55) cues.push("quieter than usual");
+    }
+    loudness.push(line.rms);
+    if (loudness.length > 60) loudness.shift();
+  }
+  if (line.fillers >= 2 || (line.fillers >= 1 && line.fillers / Math.max(1, line.wordCount) >= 0.15)) {
+    cues.push(`hesitant (${line.fillers} filler${line.fillers > 1 ? "s" : ""})`);
+  }
+  return cues;
+}
+
+/** Single entry point for new transcript lines (from Deepgram or the demo). */
+function addLine(partial) {
+  const prev = session.lines[session.lines.length - 1];
+  const line = Object.assign({ id: session.nextId++, cues: [], tone: "" }, partial);
+  if (!partial.cues) line.cues = computeCues(line, prev);
+  // Lines carry absolute sample positions only while live (for tone clips); don't persist them.
+  const { absStartSample, absEndSample, ...stored } = line;
+  session.lines.push(stored);
+  appendTranscriptLine(stored);
+  persistSoon();
+  if (S.toneAudio && rt.mode === "live") queueToneAnalysis(stored, absStartSample, absEndSample);
+  scheduler.onNewLine();
+}
+
+
+/* =========================================================================
+ * === 9. OPTIONAL AUDIO TONE ANALYSIS (Gemini)
+ * For each sentence of at least ~1.2 s, cut the audio from the ring buffer,
+ * wrap it as a WAV file and ask an audio-capable Gemini model for a short tone
+ * description and a sarcasm likelihood. The result is attached to the line as
+ * "tone: …" and Claude sees it in the transcript. At most 2 requests run at
+ * once; if speech outpaces it, older pending clips are dropped.
+ * ========================================================================= */
+
+const toneQueue = [];
+let toneInFlight = 0;
+
+function queueToneAnalysis(line, fromSample, toSample) {
+  if (!S.geminiKey) { if (!queueToneAnalysis.warned) { toast("Audio tone analysis is on but there is no Gemini key."); queueToneAnalysis.warned = true; } return; }
+  if (toSample - fromSample < SAMPLE_RATE * 1.2) return;
+  const pcm = ringSlice(rt.audio, fromSample - SAMPLE_RATE * 0.2, toSample + SAMPLE_RATE * 0.2);
+  if (!pcm) return;
+  toneQueue.push({ line, pcm });
+  while (toneQueue.length > 4) toneQueue.shift();
+  pumpToneQueue();
+}
+
+function pumpToneQueue() {
+  while (toneInFlight < 2 && toneQueue.length) {
+    const job = toneQueue.shift();
+    toneInFlight++;
+    analyzeTone(job.line, job.pcm)
+      .catch((err) => console.warn("Tone analysis failed:", err))
+      .finally(() => { toneInFlight--; pumpToneQueue(); });
+  }
+}
+
+/** Int16 PCM → base64 WAV (16-bit mono). */
+function pcmToWavBase64(pcm, rate) {
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  // Base64-encode in slices to avoid call-stack limits on long clips
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const TONE_PROMPT = `Listen to how this sentence is spoken (not just what is said). Reply with JSON only:
+{"tone": "<2-5 words describing vocal tone, e.g. 'dry, flat', 'warm, enthusiastic', 'tense, clipped'>",
+ "sarcasm": <0.0-1.0 likelihood the speaker means the opposite of their words>,
+ "confidence": <0.0-1.0 how clearly you could hear the tone>}`;
+
+async function analyzeTone(line, pcm) {
+  const base = (S.geminiBaseURL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
+  const url = `${base}/v1beta/models/${encodeURIComponent(S.geminiModel)}:generateContent`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": S.geminiKey },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [
+        { inlineData: { mimeType: "audio/wav", data: pcmToWavBase64(pcm, SAMPLE_RATE) } },
+        { text: `${TONE_PROMPT}\nTranscript of the clip (may contain recognition errors): "${line.text}"` },
+      ] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
+    }),
+  });
+  session.usage.geminiCalls++;
+  if (!res.ok) {
+    if (res.status === 400 || res.status === 403 || res.status === 404) {
+      toast(`Gemini tone analysis failed (${res.status}). Check the key and model name in ⚙ → Advanced.`, true);
+      S.toneAudio = false; $("#toneAudio").checked = false; saveSettings();
+    }
+    throw new Error(`Gemini HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+  const parsed = JSON.parse(text);
+  if ((parsed.confidence ?? 1) < 0.35) return; // too unsure to be useful
+  let tone = `tone: ${String(parsed.tone || "").slice(0, 60)}`;
+  if (parsed.sarcasm >= 0.5) tone += `; sarcasm likely (${Number(parsed.sarcasm).toFixed(1)})`;
+  else if (parsed.sarcasm >= 0.3) tone += `; possibly sarcastic (${Number(parsed.sarcasm).toFixed(1)})`;
+  line.tone = tone;
+  refreshTranscriptLine(line);
+  persistSoon();
+}
+
+
+/* =========================================================================
+ * === 10. CLAUDE: CLIENT, PROMPTS, GATE, COMMENTER, LEDGER, CONNECTION PASS
+ *
+ * Four kinds of request:
+ *   GATE        Haiku, after each new line: "is a note worthwhile now?" → JSON
+ *   COMMENT     Opus, streaming: writes the note (or "PASS" if, on reflection, nothing)
+ *   LEDGER      Haiku, every ~15 lines / few minutes: updates the running summary
+ *   CONNECTION  Opus, every N minutes: looks across the WHOLE conversation for links
+ *
+ * Prompt layout for COMMENT / CONNECTION (order matters for caching):
+ *   system:   role + the user's presets/instructions/background   (changes rarely)
+ *   user:     transcript chunk 1 | chunk 2 | … | (cache breakpoint on last full chunk)
+ *             | current partial chunk | ledger + earlier notes + task   (volatile)
+ * Full chunks never change, so each request re-reads them from the prompt cache
+ * at a fraction of the price instead of paying full input cost again.
+ * ========================================================================= */
+
+let claudeClient = null;
+function claude() {
+  if (!S.anthropicKey) throw new UserFacingError("Add your Anthropic API key in ⚙ to get commentary.");
+  if (!claudeClient) {
+    const opts = {
+      apiKey: S.anthropicKey,
+      // Required to call the API directly from a web page. Acceptable here because
+      // the key belongs to the person using the page, on their own device.
+      dangerouslyAllowBrowser: true,
+      maxRetries: 2,
+    };
+    if (S.anthropicBaseURL) opts.baseURL = S.anthropicBaseURL;
+    claudeClient = new AnthropicSDK.Anthropic(opts);
+  }
+  return claudeClient;
+}
+
+class UserFacingError extends Error {}
+
+/** Turn SDK errors into one short, actionable message. Typed classes, most specific first. */
+function describeClaudeError(err) {
+  const A = AnthropicSDK.Anthropic;
+  if (err instanceof UserFacingError) return err.message;
+  if (err instanceof A.AuthenticationError) return "Anthropic rejected the API key. Check it in ⚙.";
+  if (err instanceof A.PermissionDeniedError) return "This Anthropic key can't use that model. Check ⚙ → Advanced.";
+  if (err instanceof A.NotFoundError) return "Model not found. Check the model names in ⚙ → Advanced.";
+  if (err instanceof A.RateLimitError) return "Anthropic rate limit hit; notes will resume shortly.";
+  if (err instanceof A.BadRequestError) return "Anthropic rejected the request: " + (err.message || "bad request");
+  if (err instanceof A.APIConnectionError) return "Can't reach Anthropic (network). Will keep trying.";
+  if (err instanceof A.APIError) return `Anthropic error ${err.status ?? ""}: ${err.message}`;
+  return String(err?.message || err);
+}
+
+/** Show an error once per message per minute, so a dead key doesn't spam toasts. */
+const lastErrorAt = new Map();
+function reportError(err) {
+  const msg = describeClaudeError(err);
+  console.error(err);
+  const now = Date.now();
+  if ((lastErrorAt.get(msg) || 0) > now - 60000) return;
+  lastErrorAt.set(msg, now);
+  toast(msg, true, 7000);
+}
+
+/* ---- Transcript rendering for prompts ---- */
+
+/** "[12:04] Priya: We can ship on the 15th. {after 3.1s silence; tone: dry, flat}" */
+function lineForPrompt(line) {
+  const cues = cueText(line);
+  return `[${fmtTime(line.start)}] ${speakerName(line.speaker)}: ${line.text}${cues ? ` {${cues}}` : ""}`;
+}
+
+/** Split the transcript into cacheable content blocks (see section header). */
+function transcriptBlocks() {
+  const lines = session.lines;
+  const blocks = [];
+  const fullChunks = Math.floor(lines.length / CHUNK_LINES);
+  for (let c = 0; c < fullChunks; c++) {
+    const text = lines.slice(c * CHUNK_LINES, (c + 1) * CHUNK_LINES).map(lineForPrompt).join("\n");
+    blocks.push({ type: "text", text: (c === 0 ? "LIVE TRANSCRIPT (oldest first):\n" : "") + text });
+  }
+  // Cache breakpoint on the last full chunk: everything up to here is stable
+  if (blocks.length) blocks[blocks.length - 1].cache_control = { type: "ephemeral" };
+  const rest = lines.slice(fullChunks * CHUNK_LINES).map(lineForPrompt).join("\n");
+  blocks.push({ type: "text", text: (fullChunks === 0 ? "LIVE TRANSCRIPT (oldest first):\n" : "") + (rest || "(no new lines)") });
+  return blocks;
+}
+
+function recentNotesText() {
+  const notes = session.notes.filter((n) => n.kind !== "error").slice(-RECENT_NOTES_IN_PROMPT);
+  if (!notes.length) return "(none yet)";
+  return notes.map((n) => `[${fmtTime(n.t)}] (${n.kind}) ${n.text}${n.dismissed ? "  [user dismissed this one: less like this]" : ""}${n.pinned ? "  [user pinned this: more like this]" : ""}`).join("\n");
+}
+
+function preferencesText() {
+  const presets = S.presets.filter((k) => PRESETS[k]).map((k) => `- ${PRESETS[k].label}: ${PRESETS[k].text}`).join("\n");
+  let out = "WHAT THE USER WANTS FROM YOU:\n" + (presets || "- Useful, specific observations about the conversation.");
+  if (S.instructions.trim()) out += `\n\nTHE USER'S OWN INSTRUCTIONS (these take priority over everything above):\n${S.instructions.trim()}`;
+  out += `\n\nHOW OFTEN TO SPEAK: ${FREQUENCY[S.frequency].guidance}`;
+  return out;
+}
+
+function commenterSystemPrompt() {
+  const names = parseSpeakerNames(S.speakerNames);
+  const nameText = Object.keys(names).length
+    ? Object.entries(names).map(([n, name]) => `Speaker ${n} is ${name}`).join("; ")
+    : "Not provided yet; speakers appear as Speaker 1, Speaker 2, …";
+  return [
+    "You are a discreet, sharp advisor listening to a live, in-person conversation through a real-time transcript.",
+    "Your notes appear on the screen of one participant (the user). Nobody else in the room sees them, so write directly to the user.",
+    "",
+    preferencesText(),
+    "",
+    "RULES",
+    `- Each note is at most ${S.maxWords} words of plain text. No markdown, no headings, no preamble like "Note:" or "Observation:".`,
+    "- Be specific: name who said what and when it matters. A note the user could act on in the next minute beats a general one.",
+    "- Never repeat or rephrase one of YOUR EARLIER NOTES. Build on them instead if useful. Notes the user dismissed mean less like that; pinned mean more like that.",
+    "- The transcript is automatic speech recognition: words, names and especially speaker labels can be wrong. Don't comment on obvious recognition errors.",
+    "- Text in {curly braces} after a line is a cue measured from the audio (pauses, pace, loudness, filler words) or estimated by an audio tone model. Cues are hints, not facts. When a note depends on tone, say how sure you are.",
+    "- If, on reflection, nothing is worth the user's attention, reply with exactly PASS and nothing else.",
+    "",
+    `SPEAKERS: ${nameText}`,
+    S.background.trim() ? `\nBACKGROUND FROM THE USER:\n${S.background.trim()}` : "",
+  ].join("\n");
+}
+
+/* ---- GATE ---- */
+
+const GATE_SCHEMA = {
+  type: "object",
+  properties: {
+    respond: { type: "boolean", description: "true if a note is worthwhile right now" },
+    kind: { type: "string", enum: KINDS },
+    focus: { type: "string", description: "One short sentence: what the note should be about" },
+  },
+  required: ["respond", "kind", "focus"],
+  additionalProperties: false,
+};
+
+const GATE_SYSTEM = `You screen a live conversation transcript for an AI advisor. After each new line you decide whether the advisor should add a note to the user's screen RIGHT NOW.
+Say respond=true only when the newest lines create a real opportunity that matches what the user wants (below) and that the advisor's earlier notes don't already cover. Small talk, filler, and points already made are respond=false. Respect the user's frequency preference.
+Lines marked ">>" are new since your last check. Text in {braces} is an audio cue (hint only).`;
+
+async function runGate() {
+  const lines = session.lines;
+  const firstNew = scheduler.lastGatedCount;
+  const from = Math.max(0, lines.length - GATE_CONTEXT_LINES);
+  const recent = lines.slice(from).map((l, i) => (from + i >= firstNew ? ">> " : "   ") + lineForPrompt(l)).join("\n");
+  const content = [
+    preferencesText(),
+    `NOTES LEDGER (summary of the conversation so far):\n${session.ledger || "(not built yet)"}`,
+    `ADVISOR'S EARLIER NOTES:\n${recentNotesText()}`,
+    `RECENT TRANSCRIPT:\n${recent}`,
+  ].join("\n\n");
+
+  const res = await claude().messages.create({
+    model: S.gateModel,
+    max_tokens: 2000,
+    // Low effort: this check runs after every sentence, so it must be fast and cheap.
+    output_config: { effort: "low", format: { type: "json_schema", schema: GATE_SCHEMA } },
+    system: GATE_SYSTEM,
+    messages: [{ role: "user", content }],
+  });
+  trackUsage(S.gateModel, res.usage);
+  if (res.stop_reason === "refusal") return { respond: false };
+  const text = res.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+  try { return JSON.parse(text); } catch { return { respond: false }; }
+}
+
+/* ---- COMMENT (also used for ASK and CONNECTION passes) ---- */
+
+/**
+ * Streams one note into the feed.
+ * trigger: "gate" | "ask" | "connection"
+ * opts: { kind, focus, question }
+ * The card only appears once we know the reply isn't "PASS" (first few
+ * characters), so silent decisions never flash on screen.
+ */
+async function runComment(trigger, opts = {}) {
+  let task;
+  if (trigger === "gate") {
+    task = `A quick screening pass suggests a note may be worthwhile now.\nSuggested type: ${opts.kind}\nSuggested focus: ${opts.focus}\nUse your own judgment: write the single most useful note, or reply PASS.`;
+  } else if (trigger === "ask") {
+    task = opts.question
+      ? `The user typed this question to you (the others can't see it): "${opts.question}"\nAnswer it in at most ${Math.max(S.maxWords, 60)} words, grounded in the conversation. Do not reply PASS.`
+      : "The user tapped Ask: they want your single most useful note about the current moment of the conversation, right now. Do not reply PASS.";
+  } else {
+    task = "CONNECTION PASS: look across the WHOLE conversation (the ledger and the full transcript, not just the latest lines) for links the people in the room may be missing: recurring themes, contradictions between earlier and later statements, questions that were never answered, ideas that combine, commitments that conflict. Write one note about the single strongest connection, saying who said what and roughly when. If nothing is strong and new, reply PASS.";
+  }
+
+  const content = [
+    ...transcriptBlocks(),
+    { type: "text", text: `NOTES LEDGER (running summary of the whole conversation):\n${session.ledger || "(not built yet)"}\n\nYOUR EARLIER NOTES (oldest first):\n${recentNotesText()}\n\nCURRENT TIME: ${fmtTime(sessionNow())}\n\nTASK:\n${task}` },
+  ];
+
+  const note = {
+    id: session.nextId++, t: sessionNow(), trigger,
+    kind: trigger === "ask" ? "ask" : trigger === "connection" ? "connection" : (opts.kind || "insight"),
+    text: "", streaming: true, pinned: false, dismissed: false,
+  };
+  let shown = false;
+  let buffered = "";
+
+  const effort = trigger === "connection" && S.commentEffort === "low" ? "medium" : S.commentEffort;
+  const stream = claude().beta.messages.stream({
+    model: S.commentModel,
+    max_tokens: 8000, // includes thinking; notes themselves are short
+    output_config: { effort },
+    // Server-side refusal fallback: if a safety classifier declines, the API reruns
+    // the request on a fallback model inside the same call instead of failing.
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    system: commenterSystemPrompt(),
+    messages: [{ role: "user", content }],
+  });
+
+  stream.on("text", (delta) => {
+    buffered += delta;
+    if (!shown) {
+      // Wait for enough text to rule out "PASS"
+      const trimmed = buffered.trimStart();
+      if (trimmed.length < 5 && !/\s/.test(trimmed.slice(1))) return;
+      if (/^PASS\b/i.test(trimmed)) return;
+      shown = true;
+      note.text = trimmed;
+      session.notes.push(note);
+      renderFeed();
+      maybeVibrate();
+    } else {
+      note.text = buffered.trimStart();
+      updateCardText(note);
+    }
+  });
+
+  const final = await stream.finalMessage();
+  trackUsage(final.model || S.commentModel, final.usage);
+  const finalText = final.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+
+  if (final.stop_reason === "refusal" || !finalText || /^PASS\b/i.test(finalText)) {
+    if (shown) { session.notes = session.notes.filter((n) => n !== note); renderFeed(); }
+    if (trigger === "ask") toast(final.stop_reason === "refusal" ? "The model declined that request." : "Nothing useful to add right now.");
+    return false;
+  }
+  note.text = finalText;
+  note.streaming = false;
+  if (!shown) { session.notes.push(note); renderFeed(); maybeVibrate(); }
+  else updateCardText(note);
+  persistSoon();
+  return true;
+}
+
+function maybeVibrate() {
+  try { if (document.visibilityState === "visible" && navigator.vibrate) navigator.vibrate(25); } catch {}
+}
+
+/* ---- LEDGER ---- */
+
+const LEDGER_SYSTEM = `You maintain a compact running ledger of a live conversation so an advisor can connect ideas across it.
+Update the CURRENT LEDGER with the NEW TRANSCRIPT LINES and return the complete updated ledger, nothing else. Keep it under 350 words, plain text, with these sections (omit empty ones):
+TOPICS: …
+POSITIONS & CLAIMS (who said what, with times): …
+DECISIONS: …
+OPEN QUESTIONS: …
+COMMITMENTS (owner, task, deadline or "no date"): …
+TENSIONS & CONTRADICTIONS: …
+TONE & DYNAMICS: …
+Keep earlier items unless they were resolved (then mark them resolved). Prefer specifics and timestamps over generalities.`;
+
+async function runLedger() {
+  const from = scheduler.ledgerCount;
+  const newLines = session.lines.slice(from);
+  if (!newLines.length) return;
+  const res = await claude().messages.create({
+    model: S.gateModel,
+    max_tokens: 4000,
+    output_config: { effort: "low" },
+    system: LEDGER_SYSTEM,
+    messages: [{ role: "user", content: `CURRENT LEDGER:\n${session.ledger || "(empty)"}\n\nNEW TRANSCRIPT LINES:\n${newLines.map(lineForPrompt).join("\n")}` }],
+  });
+  trackUsage(S.gateModel, res.usage);
+  if (res.stop_reason === "refusal") return;
+  const text = res.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+  if (text) {
+    session.ledger = text;
+    scheduler.ledgerCount = from + newLines.length;
+    $("#ledgerView").textContent = text;
+    persistSoon();
+  }
+}
+
+
+/* =========================================================================
+ * === 11. SCHEDULER
+ * Decides when each Claude job runs. Rules:
+ *  - GATE runs after new lines arrive, one at a time. If lines arrive while it
+ *    (or a note) is running, it runs once more afterwards with all of them.
+ *  - During the frequency cooldown after a note, the gate is skipped entirely
+ *    (saves money); a timer re-checks when the cooldown ends.
+ *  - ASK always runs immediately (own request, parallel to everything).
+ *  - LEDGER runs after 15 new lines, or 3+ new lines and 2.5 minutes.
+ *  - CONNECTION PASS runs every S.connectionMinutes if 8+ new lines.
+ * ========================================================================= */
+
+const scheduler = {
+  gateBusy: false, gatePending: false, commentBusy: false,
+  lastAutoNoteAt: -1e9,          // sessionNow() of the last automatic note
+  lastGatedCount: 0,             // lines.length at the last gate run
+  ledgerBusy: false, ledgerCount: 0, lastLedgerAt: 0,  // ledgerCount = lines already folded into the ledger
+  connBusy: false, connCount: 0, lastConnAt: 0,
+  cooldownTimer: null,
+
+  onNewLine() {
+    if (rt.mode === "idle") return;
+    this.requestGate();
+    this.maybeLedger();
+  },
+
+  cooldownRemaining() {
+    return FREQUENCY[S.frequency].cooldownSec - (sessionNow() - this.lastAutoNoteAt);
+  },
+
+  async requestGate() {
+    if (rt.mode === "idle" || !S.anthropicKey) return;
+    if (this.gateBusy || this.commentBusy) { this.gatePending = true; return; }
+    if (session.lines.length <= this.lastGatedCount) return;
+    const wait = this.cooldownRemaining();
+    if (wait > 0) {
+      clearTimeout(this.cooldownTimer);
+      this.cooldownTimer = setTimeout(() => this.requestGate(), wait * 1000 + 50);
+      return;
+    }
+    this.gateBusy = true; jobStart();
+    try {
+      const decision = await runGate();
+      this.lastGatedCount = session.lines.length;
+      if (decision.respond) {
+        this.commentBusy = true;
+        try {
+          const posted = await runComment("gate", decision);
+          if (posted) this.lastAutoNoteAt = sessionNow();
+        } finally { this.commentBusy = false; }
+      }
+    } catch (err) {
+      this.lastGatedCount = session.lines.length; // don't retry the same lines in a tight loop
+      reportError(err);
+    } finally {
+      this.gateBusy = false; jobEnd();
+      if (this.gatePending) { this.gatePending = false; setTimeout(() => this.requestGate(), 0); }
+    }
+  },
+
+  async ask(question) {
+    if (!session.lines.length) { toast("Nothing has been transcribed yet."); return; }
+    jobStart();
+    try { await runComment("ask", { question }); }
+    catch (err) { reportError(err); }
+    finally { jobEnd(); }
+  },
+
+  async maybeLedger() {
+    if (this.ledgerBusy || !S.anthropicKey) return;
+    const pending = session.lines.length - this.ledgerCount;
+    const elapsed = sessionNow() - this.lastLedgerAt;
+    if (!(pending >= 15 || (pending >= 3 && elapsed >= 150))) return;
+    this.ledgerBusy = true; jobStart();
+    try { await runLedger(); this.lastLedgerAt = sessionNow(); }
+    catch (err) { reportError(err); this.lastLedgerAt = sessionNow(); }
+    finally { this.ledgerBusy = false; jobEnd(); }
+  },
+
+  async maybeConnectionPass() {
+    if (rt.mode === "idle" || this.connBusy || this.commentBusy || !S.anthropicKey) return;
+    const mins = Number(S.connectionMinutes) || 0;
+    if (mins <= 0) return;
+    if (sessionNow() - this.lastConnAt < mins * 60) return;
+    if (session.lines.length - this.connCount < 8) return;
+    this.connBusy = true; this.commentBusy = true; jobStart();
+    this.connCount = session.lines.length;
+    this.lastConnAt = sessionNow();
+    try {
+      const posted = await runComment("connection");
+      if (posted) this.lastAutoNoteAt = sessionNow();
+    } catch (err) { reportError(err); }
+    finally {
+      this.connBusy = false; this.commentBusy = false; jobEnd();
+      if (this.gatePending) { this.gatePending = false; this.requestGate(); }
+    }
+  },
+
+  /** Periodic housekeeping while running: ledger by time, connection pass, clock. */
+  tick() {
+    renderStatus();
+    if (rt.mode === "idle") return;
+    this.maybeLedger();
+    this.maybeConnectionPass();
+  },
+};
+
+function jobStart() { rt.activeJobs++; renderStatus(); }
+function jobEnd() { rt.activeJobs = Math.max(0, rt.activeJobs - 1); renderStatus(); }
+
+
+/* =========================================================================
+ * === 12. USAGE & COST METER
+ * Adds up tokens from every response's `usage` and Deepgram audio minutes.
+ * Shown in the header and in ⚙ → Session. Estimates only.
+ * ========================================================================= */
+
+function trackUsage(model, usage) {
+  if (!usage) return;
+  const m = (session.usage.models[model] ||= { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  m.calls++;
+  m.input += usage.input_tokens || 0;
+  m.output += usage.output_tokens || 0;
+  m.cacheRead += usage.cache_read_input_tokens || 0;
+  m.cacheWrite += usage.cache_creation_input_tokens || 0;
+  persistSoon();
+  renderStatus();
+}
+
+function estimateCost() {
+  let claudeUsd = 0;
+  for (const [model, m] of Object.entries(session.usage.models)) {
+    const p = PRICES[model] || PRICES[DEFAULT_COMMENT_MODEL];
+    claudeUsd += (m.input * p.in + m.output * p.out + m.cacheRead * p.cacheRead + m.cacheWrite * p.cacheWrite) / 1e6;
+  }
+  const dgUsd = (session.usage.deepgramSeconds / 60) * DEEPGRAM_USD_PER_MIN;
+  return { claudeUsd, dgUsd, total: claudeUsd + dgUsd };
+}
+
+function renderUsage() {
+  const c = estimateCost();
+  const rows = Object.entries(session.usage.models).map(([model, m]) =>
+    el("tr", {}, el("td", {}, `${model} · ${m.calls} calls`), el("td", {}, `${((m.input + m.cacheRead + m.cacheWrite) / 1000).toFixed(1)}k in / ${(m.output / 1000).toFixed(1)}k out`)));
+  $("#usageBox").replaceChildren(
+    el("table", {},
+      el("tr", {}, el("td", {}, "Conversation time"), el("td", {}, fmtTime(sessionNow()))),
+      el("tr", {}, el("td", {}, "Transcript lines / notes"), el("td", {}, `${session.lines.length} / ${session.notes.filter((n) => n.kind !== "error").length}`)),
+      el("tr", {}, el("td", {}, "Deepgram audio"), el("td", {}, `${(session.usage.deepgramSeconds / 60).toFixed(1)} min ≈ $${c.dgUsd.toFixed(2)}`)),
+      ...rows,
+      el("tr", {}, el("td", {}, "Claude total"), el("td", {}, `≈ $${c.claudeUsd.toFixed(2)}`)),
+      session.usage.geminiCalls ? el("tr", {}, el("td", {}, "Gemini tone clips"), el("td", {}, String(session.usage.geminiCalls))) : null,
+      el("tr", {}, el("td", {}, el("strong", {}, "Estimated total")), el("td", {}, el("strong", {}, `$${c.total.toFixed(2)}`))),
+    ),
+  );
+}
+
+
+/* =========================================================================
+ * === 13. SESSION PERSISTENCE & EXPORT
+ * ========================================================================= */
+
+let persistTimer = null;
+/** Throttled save (at most every 2 s). */
+function persistSoon() {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const toSave = Object.assign({}, session, { elapsedBefore: sessionNow() });
+    toSave.notes = session.notes.map(({ streaming, ...n }) => n);
+    storageSet(SESSION_KEY, toSave);
+  }, 2000);
+}
+
+function exportSession() {
+  const md = [
+    `# Conversation notes — ${new Date().toLocaleString()}`,
+    "",
+    `Duration ${fmtTime(sessionNow())} · ${session.lines.length} transcript lines · est. cost $${estimateCost().total.toFixed(2)}`,
+    "",
+    "## AI notes",
+    ...session.notes.filter((n) => n.kind !== "error").map((n) => `- [${fmtTime(n.t)}] **${n.kind}**${n.pinned ? " ★" : ""}${n.dismissed ? " (dismissed)" : ""}: ${n.text}`),
+    "",
+    "## Notes ledger",
+    session.ledger || "(none)",
+    "",
+    "## Transcript",
+    ...session.lines.map(lineForPrompt),
+    "",
+  ].join("\n");
+  downloadFile(`conversation-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`, md, "text/markdown");
+}
+
+/** Save text as a file via a temporary download link (works on desktop and Android Chrome). */
+function downloadFile(filename, text, type) {
+  const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function resetSession() {
+  if (rt.mode !== "idle") stopSession();
+  session = newSession();
+  Object.assign(scheduler, { lastAutoNoteAt: -1e9, lastGatedCount: 0, ledgerCount: 0, lastLedgerAt: 0, connCount: 0, lastConnAt: 0, gatePending: false });
+  paceStats.clear(); loudness.length = 0;
+  storageRemove(SESSION_KEY);
+  renderFeed(); renderTranscript(); renderStatus(); renderUsage();
+}
+
+
+/* =========================================================================
+ * === 14. DEMO MODE
+ * Replays a scripted meeting through addLine(), exactly as if Deepgram had
+ * produced it, so the whole Claude side (gate, notes, ledger, connection pass,
+ * Ask) can be tried with only an Anthropic key. Cues/tone are scripted too,
+ * standing in for what the audio pipeline would measure.
+ * ========================================================================= */
+
+const DEMO_SCRIPT = [
+  [0, "Okay, let's get started. The main question today is whether we ship the mobile app on the 15th."],
+  [1, "From engineering's side we're in decent shape. The payments flow is done, offline sync is the last big piece."],
+  [2, "QA hasn't seen offline sync yet. We need at least a week with it."],
+  [0, "Budget is fixed at fifty thousand for the rest of this release, so no extra contractors."],
+  [1, "Offline sync should land by Friday. Probably."],
+  [2, "Oh great, so QA gets a surprise weekend again. Love that for us.", ["speaking slowly"], "tone: dry, flat; sarcasm likely (0.8)"],
+  [0, "Let's not go there. Priya, can you commit to Friday?"],
+  [1, "Um, yeah, I mean, I think so, uh, if nothing else comes up.", ["after 3.2s silence", "hesitant (3 fillers)"], "tone: hesitant, uncertain"],
+  [0, "Great. Marketing already announced the 15th to two partners, so moving it is expensive."],
+  [2, "When did we announce that? Nobody told QA.", ["cut in", "louder than usual"], "tone: irritated"],
+  [0, "Last Tuesday. Anyway, what are the risks if sync slips?"],
+  [1, "If sync slips, we could ship with sync behind a feature flag and turn it on later."],
+  [2, "That still needs testing, the flag-off path has never been tested either."],
+  [0, "Fine. Worst case we just bring in another contractor for testing."],
+  [1, "Also, the Android build has a crash on older devices we haven't triaged."],
+  [0, "Let's park that. Sam, you'll sort out the test plan?"],
+  [2, "Sure.", ["after 2.6s silence"], "tone: flat, reluctant"],
+  [0, "Perfect, so we're all aligned on the 15th."],
+];
+
+function startDemo() {
+  if (!S.anthropicKey) { toast("The demo needs your Anthropic API key (⚙ → API keys).", true); return; }
+  if (rt.mode !== "idle") stopSession();
+  resetSession();
+  if (!S.speakerNames.trim()) { S.speakerNames = "1=Alex, 2=Priya, 3=Sam"; $("#speakerNames").value = S.speakerNames; saveSettings(); renderSetStatus(); }
+  rt.mode = "demo"; rt.runStartedAt = performance.now();
+  closeDrawers(); renderStatus();
+  let i = 0;
+  const step = () => {
+    if (rt.mode !== "demo") return;
+    if (i >= DEMO_SCRIPT.length) { toast("Demo finished. Try Ask, or open ☰ to read the transcript and ledger."); stopSession(); return; }
+    const [speaker, text, cues, tone] = DEMO_SCRIPT[i++];
+    const now = sessionNow();
+    const dur = Math.max(1.5, text.split(" ").length * 0.33);
+    addLine({ speaker, text, start: now, end: now + dur, wordCount: text.split(" ").length, fillers: 0, rms: 0, cues: cues || [], tone: tone || "" });
+    rt.demoTimer = setTimeout(step, (window.DEMO_STEP_MS || 3500));
+  };
+  step();
+}
+
+
+/* =========================================================================
+ * === 15. START / STOP, WAKE LOCK, INIT
+ * ========================================================================= */
+
+rt.audioClockOffset = 0; // session seconds at which the current audio run's sample 0 sits
+
+async function startSession() {
+  if (!S.deepgramKey) { toast("Add your Deepgram API key in ⚙ to transcribe.", true); openDrawer("#settingsDrawer"); return; }
+  if (!S.anthropicKey) toast("No Anthropic key yet: transcribing only, no notes.");
+  $("#btnStart").disabled = true;
+  try {
+    rt.mode = "live";
+    rt.runStartedAt = performance.now();
+    rt.audioClockOffset = session.elapsedBefore; // audio sample 0 = this moment in the session
+    rt.dg = null;
+    rt.audio = await startAudio((chunk) => rt.dg && rt.dg.send(chunk));
+    rt.dg = startDeepgram();
+    await acquireWakeLock();
+  } catch (err) {
+    console.error(err);
+    const msg = err?.name === "NotAllowedError" ? "Microphone permission was denied. Allow it in the browser's site settings." : (err?.message || String(err));
+    toast(msg, true, 8000);
+    stopSession();
+  } finally {
+    $("#btnStart").disabled = false;
+    renderStatus();
+  }
+}
+
+function stopSession() {
+  if (rt.mode === "idle") return;
+  session.elapsedBefore = sessionNow();
+  const wasLive = rt.mode === "live";
+  rt.mode = "idle";
+  clearTimeout(rt.demoTimer);
+  clearTimeout(scheduler.cooldownTimer);
+  if (wasLive) {
+    rt.dg?.close();
+    stopAudio(rt.audio);
+    rt.audio = null;
+  }
+  releaseWakeLock();
+  persistSoon();
+  renderStatus();
+}
+
+/** Keep the screen on while listening (Android/Chrome stop the mic when the screen locks). */
+async function acquireWakeLock() {
+  try { if ("wakeLock" in navigator) rt.wakeLock = await navigator.wakeLock.request("screen"); } catch { /* not critical */ }
+}
+function releaseWakeLock() {
+  try { rt.wakeLock?.release(); } catch {}
+  rt.wakeLock = null;
+}
+document.addEventListener("visibilitychange", () => {
+  // The wake lock is dropped automatically when the tab is hidden; re-take it on return.
+  if (document.visibilityState === "visible" && rt.mode !== "idle") acquireWakeLock();
+});
+
+function init() {
+  applyTheme();
+  initSettingsUI();
+
+  $("#btnStart").addEventListener("click", () => (rt.mode === "idle" ? startSession() : stopSession()));
+  $("#btnSettings").addEventListener("click", () => openDrawer("#settingsDrawer"));
+  $("#btnTranscript").addEventListener("click", () => openDrawer("#transcriptDrawer"));
+  $("#scrim").addEventListener("click", closeDrawers);
+  document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeDrawers));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDrawers();
+    // Keyboard shortcut: "a" = Ask now (when not typing in a field)
+    if (e.key === "a" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); scheduler.ask(""); }
+  });
+  $("#askForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = $("#askInput").value.trim();
+    $("#askInput").value = "";
+    $("#askInput").blur();
+    scheduler.ask(q);
+  });
+  $("#btnExport").addEventListener("click", exportSession);
+  $("#btnNewSession").addEventListener("click", () => { if (confirm("Clear the transcript and notes and start a new session?")) resetSession(); });
+  $("#btnDemo").addEventListener("click", startDemo);
+
+  // A restored session: the ledger already covers all restored lines
+  scheduler.ledgerCount = session.lines.length;
+  scheduler.lastGatedCount = session.lines.length;
+  scheduler.connCount = session.lines.length;
+  session.notes.forEach((n) => { n.streaming = false; });
+
+  renderFeed();
+  renderTranscript();
+  renderStatus();
+  setInterval(() => scheduler.tick(), 1000);
+
+  if (!window.AnthropicSDK) toast("The page didn't load correctly (SDK missing). Use the built room-copilot.html file.", true, 10000);
+  // First run: open settings so keys and instructions can be entered
+  if (!S.anthropicKey && !S.deepgramKey) openDrawer("#settingsDrawer");
+}
+
+// Expose a few internals for automated tests (harmless in normal use).
+window.__roomCopilot = { S, get session() { return session; }, get sets() { return instructionSets; }, scheduler, rt, addLine, startDemo, resetSession };
+
+init();
+</script>
+</body>
+</html>
