@@ -1,0 +1,9 @@
+ID,Type,Title,Description,Owner,Raised,Due,Status,Notes
+BOR-R-01,Risk,Data residency,Customer data for EU tenants must stay in EU region; current analytics pipeline copies to US.,Mei,2026-08-04,,Open,Legal reviewing; see BOR-D-03
+BOR-A-07,Action,Vendor security review,Complete security questionnaire for analytics vendor Clarion,Raj,2026-10-01,2026-11-15,Overdue,
+BOR-D-03,Decision,EU-only processing,All EU tenant data processed in eu-west; US copy to be disabled,Mei,2026-10-20,,Active,Approved by CISO
+BOR-I-02,Issue,Dashboard latency,Executive dashboard takes 40s to load for large tenants,Raj,2026-11-02,,Open,
+BOR-A-08,Action,Disable US copy,Turn off US replication for EU tenants per BOR-D-03,Tom,2026-10-21,2026-12-01,Open,Blocked on change window
+BOR-F-01,Fact,Tenant count,312 tenants; 118 in EU,,2026-11-01,,,
+BOR-D-04,Decision,Change freeze,No production changes 2026-12-18 to 2027-01-04,Mei,2026-11-10,,Active,
+BOR-AS-01,Assumption,Clarion contract,Clarion contract renews automatically in March unless cancelled 60 days prior,Raj,2026-09-12,,,Verify with procurement

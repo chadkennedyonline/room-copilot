@@ -1,0 +1,16 @@
+{
+  "project": "Atlas",
+  "description": "Scripted Atlas status meeting. 'expect' lists ledger IDs a good recall system should surface at or right after that line; 'conflict' marks a statement that contradicts the ledger.",
+  "lines": [
+    { "speaker": "Alex",  "text": "Okay, quick status on Atlas. Where are we with offline sync?", "expect": ["ATLAS-D-012", "ATLAS-A-028", "ATLAS-R-005"] },
+    { "speaker": "Priya", "text": "Conflict resolution is almost done, I'm aiming for the fifth.", "expect": ["ATLAS-A-028"] },
+    { "speaker": "Sam",   "text": "And QA still hasn't got a stable environment, tests keep flaking.", "expect": ["ATLAS-I-003"] },
+    { "speaker": "Alex",  "text": "We need to stay on track for the December fifteenth launch.", "expect": ["ATLAS-D-014", "ATLAS-D-011"], "conflict": { "id": "ATLAS-D-014", "said": "launch December 15", "ledger_says": "launch moved to 2027-01-19 (D-011 superseded)" } },
+    { "speaker": "Dana",  "text": "Didn't we move that? I thought we agreed on January.", "expect": ["ATLAS-D-014"] },
+    { "speaker": "Jordan","text": "The Android crash on old devices is worse than we thought.", "expect": ["ATLAS-R-007", "ATLAS-A-030"] },
+    { "speaker": "Alex",  "text": "Could we just bring in a couple of contractors to speed things up?", "expect": ["ATLAS-R-006", "ATLAS-F-002"] },
+    { "speaker": "Dana",  "text": "What did we decide about push notifications again?", "expect": ["ATLAS-D-015"] },
+    { "speaker": "Sam",   "text": "When do I need the test plan in?", "expect": ["ATLAS-A-027"] },
+    { "speaker": "Alex",  "text": "Let's wrap up. Anything else?", "expect": [], "guide_nudge": ["ATLAS-D-016 pending, due 2026-12-10, not discussed", "ATLAS-A-029 overdue, not discussed"] }
+  ]
+}
