@@ -51,6 +51,7 @@ The keys are **not encrypted**: anyone using your browser could read them. Use s
 | **Ask bar** (bottom) | Type a question ("what's still undecided?") or tap **Ask** with the box empty to get the AI's best note right now. On a laptop, the **A** key does the same. |
 | **☰ Transcript** | Live transcript with speaker names, tone cues, and the AI's running **notes ledger**. |
 | **⚙ Settings** | Presets, your instructions, how often it speaks, background, speaker names, tone options, keys, cost so far, export. |
+| **⏱ on each note** | Seconds from the sentence that prompted it to the note appearing. Tap it for the breakdown. ⚡ = written in fast mode. |
 | **Header** | Status, conversation clock, **estimated spend so far**, and "✎ thinking…" while Claude is working. |
 
 ### Settings that shape the commentary
@@ -64,6 +65,25 @@ The keys are **not encrypted**: anyone using your browser could read them. Use s
 - **Speaker names:** Deepgram labels voices Speaker 1, 2, 3… Once you know who's who, enter `1=Alex, 2=Priya`.
 
 Changes apply to the next note, so you can steer the AI mid-conversation.
+
+### Speed: ⏱ timing readout and fast mode
+
+- **⏱ on every note** shows how long you waited for it. Tap or hover the ⏱ for a breakdown by stage. The number means:
+  - **Automatic notes:** seconds from the end of the sentence that prompted the note until the note started appearing. The breakdown splits this into:
+    - transcription,
+    - time waiting in the queue,
+    - the Haiku "should I comment?" check,
+    - Opus starting to write.
+  - **Ask:** from your tap to the answer appearing.
+  - **Connection pass:** from the request to the note appearing.
+
+  Readouts over 8 s are shown in amber. ⚙ → Session shows the average, median and maximum delay for the session. Exported notes include each ⏱ too.
+- **Fast mode** (⚙ → Speed) makes Opus write notes up to ~2.5× faster at 2× the price for those notes, roughly +$1–3 per hour. ⚡ marks notes written in fast mode.
+  - It applies only to the note-writing model, and only to models that support it: Opus 5.5, and Fable/Mythos 5.2. The Haiku check is already fast.
+  - Fast mode has its own, smaller rate limit. If it's busy or unavailable, the page retries that note at normal speed and tells you once.
+  - The cost meter prices fast-mode notes at the higher rate.
+
+Expect roughly 3–7 s from the end of a sentence to a note at normal speed. Use the ⏱ readouts from a real meeting to decide whether fast mode is worth it for you.
 
 ### Saved instruction sets
 
@@ -136,7 +156,7 @@ Claude is told to treat all tone signals as hints and to say how confident it is
 | Balanced | ~$2–4 / hour |
 | Chatty | ~$3–6 / hour |
 
-Gemini tone analysis adds roughly $0.50–2 per hour. That figure is unverified.
+Fast mode adds roughly $1–3 per hour. Gemini tone analysis adds roughly $0.50–2 per hour. That figure is unverified.
 
 These include Deepgram at about $0.40–0.60 per hour. The header shows a live estimate for the current session, and ⚙ → Session breaks it down by model. The prices used for the estimate are in the `PRICES` table in the source; check current pricing.
 
@@ -176,7 +196,7 @@ room-copilot/
 npm install
 npm run build            # src → room-copilot.html
 npm i -D playwright && npx playwright install chromium   # first time only, for tests
-npm test                 # 66 checks; needs ffmpeg for the fake-mic audio file
+npm test                 # 83 checks; needs ffmpeg for the fake-mic audio file
 ```
 
 **What the tests cover (all passing).** The tests run the real page in Chromium with a fake microphone, against local mock services that follow each API's message formats:
@@ -193,6 +213,8 @@ npm test                 # 66 checks; needs ffmpeg for the fake-mic audio file
 - Android phone layout (Pixel 7) with no sideways scrolling,
 - clear errors for wrong keys,
 - running from a `file://` path,
+- the ⏱ timing readout (breakdown, ⚡ marker, session average, tap to show on phones),
+- fast mode: `speed: "fast"` sent only on note requests, priced separately, and falling back to normal speed when refused,
 - saved instruction sets: save, edit status, load (screen and what Claude receives), confirm before discarding edits, reload, export without keys, delete, import/merge, rejecting a bad file, and surviving New session.
 
 **Not yet tested:** the real Deepgram, Anthropic and Gemini services. That needs real keys; see the first-run checklist below.

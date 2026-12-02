@@ -136,6 +136,8 @@
   .card .kind { color: var(--kc); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
   .card .text { margin-top: 3px; font-size: 17px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .card .text.streaming::after { content: "▍"; color: var(--accent); animation: pulse 1s infinite; }
+  .card .timing { font-variant-numeric: tabular-nums; cursor: help; }
+  .card .timing.slow { color: var(--warn); }
   .card .actions { margin-left: auto; display: flex; gap: 2px; }
   .card .actions button { border: 0; background: none; color: var(--text-2); padding: 2px 6px; border-radius: 6px; font-size: 13px; }
   .card .actions button:hover { background: var(--surface-2); }
@@ -295,6 +297,12 @@
     </fieldset>
 
     <fieldset>
+      <legend>Speed</legend>
+      <label class="check"><input type="checkbox" id="fastMode"> <span><strong>Fast mode</strong>: Opus writes notes up to ~2.5× faster, at 2× the price for those notes (roughly +$1–3/hour). If fast mode is unavailable or busy, notes fall back to normal speed automatically.</span></label>
+      <div class="hint">Each note shows ⏱ seconds from the end of the sentence that prompted it to the note appearing. Tap or hover it for the breakdown. Average below under Session.</div>
+    </fieldset>
+
+    <fieldset>
       <legend>API keys</legend>
       <div class="hint">Stored only in this browser on this device. Set a spending limit on each key.</div>
       <label for="anthropicKey">Anthropic API key</label>
@@ -393,6 +401,14 @@ const PRICES = {
   "claude-sonnet-5-5": { in: 2.00, out: 10.00, cacheRead: 0.10, cacheWrite: 2.50 },
   "claude-haiku-5-5":  { in: 0.10, out: 0.50,  cacheRead: 0.01, cacheWrite: 0.125 },
 };
+/**
+ * Fast mode: same model, faster output, premium price. Only some models support it;
+ * for others the switch is ignored. Fast-mode usage is priced at FAST_PRICE_MULTIPLIER
+ * × the standard rates for the cost estimate (Opus 5.5: $8 / $40 per M tokens).
+ */
+const FAST_MODE_MODELS = ["claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2"];
+const FAST_PRICE_MULTIPLIER = 2;
+
 /** Deepgram streaming estimate: ~$0.0048/min Nova-3 (current list price) + ~$0.002/min diarization. */
 const DEEPGRAM_USD_PER_MIN = 0.0068;
 
@@ -471,6 +487,7 @@ const DEFAULT_SETTINGS = {
   toneAudio: false,
   commentModel: DEFAULT_COMMENT_MODEL,
   commentEffort: "low",
+  fastMode: false,        // send speed: "fast" on commentary requests (supported models only)
   gateModel: DEFAULT_GATE_MODEL,
   geminiModel: DEFAULT_GEMINI_MODEL,
   deepgramModel: "nova-3",
@@ -615,6 +632,7 @@ function buildCard(note) {
       el("span", { class: "kind" }, kind === "ask" ? "answer" : kind),
       el("span", {}, fmtTime(note.t)),
       note.trigger === "connection" ? el("span", {}, "· connection pass") : null,
+      timingBadge(note),
       el("span", { class: "actions" },
         el("button", { title: "Copy", onclick: () => copyText(note.text) }, "⧉"),
         el("button", { title: note.pinned ? "Unpin" : "Pin to top", onclick: () => { note.pinned = !note.pinned; renderFeed(); persistSoon(); } }, note.pinned ? "★" : "☆"),
@@ -651,6 +669,24 @@ function updateCardText(note) {
   const t = c.querySelector(".text");
   t.textContent = note.text;
   t.classList.toggle("streaming", !!note.streaming);
+}
+
+/**
+ * "⏱ 4.2s" badge for a note. The number is the delay you experience:
+ *  - automatic notes: end of the sentence that prompted it → note starts appearing
+ *  - Ask: tap → answer starts appearing
+ *  - connection pass: request → note starts appearing (not tied to one sentence)
+ * The tooltip (hover, or tap on a phone) breaks it down by stage.
+ */
+function timingBadge(note) {
+  const t = note.timing;
+  if (!t || t.total == null) return null;
+  const badge = el("span", {
+    class: "timing" + (t.total > 8 ? " slow" : ""),
+    title: t.breakdown,
+    onclick: () => toast(t.breakdown, false, 6000),
+  }, `· ⏱ ${t.total.toFixed(1)}s${t.fast ? " ⚡" : ""}`);
+  return badge;
 }
 
 async function copyText(text) {
@@ -729,7 +765,7 @@ function applyTheme() {
 
 /** Settings fields that have an input element with the same id. */
 const BOUND_FIELDS = ["instructions", "frequency", "maxWords", "connectionMinutes", "background", "speakerNames",
-  "toneHints", "toneAudio", "anthropicKey", "deepgramKey", "geminiKey", "commentModel", "commentEffort",
+  "toneHints", "toneAudio", "fastMode", "anthropicKey", "deepgramKey", "geminiKey", "commentModel", "commentEffort",
   "gateModel", "geminiModel", "deepgramModel", "language", "theme", "anthropicBaseURL", "deepgramURL", "geminiBaseURL"];
 
 /** Copy S → every input and preset chip (used at start-up and after loading a saved set). */
@@ -1307,7 +1343,7 @@ function computeCues(line, prev) {
 /** Single entry point for new transcript lines (from Deepgram or the demo). */
 function addLine(partial) {
   const prev = session.lines[session.lines.length - 1];
-  const line = Object.assign({ id: session.nextId++, cues: [], tone: "" }, partial);
+  const line = Object.assign({ id: session.nextId++, cues: [], tone: "", receivedAt: sessionNow() }, partial);
   if (!partial.cues) line.cues = computeCues(line, prev);
   // Lines carry absolute sample positions only while live (for tone clips); don't persist them.
   const { absStartSample, absEndSample, ...stored } = line;
@@ -1600,6 +1636,7 @@ async function runComment(trigger, opts = {}) {
     { type: "text", text: `NOTES LEDGER (running summary of the whole conversation):\n${session.ledger || "(not built yet)"}\n\nYOUR EARLIER NOTES (oldest first):\n${recentNotesText()}\n\nCURRENT TIME: ${fmtTime(sessionNow())}\n\nTASK:\n${task}` },
   ];
 
+  const requestStart = sessionNow();
   const note = {
     id: session.nextId++, t: sessionNow(), trigger,
     kind: trigger === "ask" ? "ask" : trigger === "connection" ? "connection" : (opts.kind || "insight"),
@@ -1609,7 +1646,7 @@ async function runComment(trigger, opts = {}) {
   let buffered = "";
 
   const effort = trigger === "connection" && S.commentEffort === "low" ? "medium" : S.commentEffort;
-  const stream = claude().beta.messages.stream({
+  const params = {
     model: S.commentModel,
     max_tokens: 8000, // includes thinking; notes themselves are short
     output_config: { effort },
@@ -1619,9 +1656,13 @@ async function runComment(trigger, opts = {}) {
     fallbacks: "default",
     system: commenterSystemPrompt(),
     messages: [{ role: "user", content }],
-  });
+  };
+  // Fast mode: top-level `speed: "fast"` (no beta flag needed on Opus 5.5).
+  let useFast = !!S.fastMode && FAST_MODE_MODELS.includes(S.commentModel);
+  if (useFast) params.speed = "fast";
 
-  stream.on("text", (delta) => {
+  let firstTextAt = null;
+  const onText = (delta) => {
     buffered += delta;
     if (!shown) {
       // Wait for enough text to rule out "PASS"
@@ -1629,6 +1670,8 @@ async function runComment(trigger, opts = {}) {
       if (trimmed.length < 5 && !/\s/.test(trimmed.slice(1))) return;
       if (/^PASS\b/i.test(trimmed)) return;
       shown = true;
+      firstTextAt = sessionNow();
+      note.timing = computeTiming(trigger, opts.timing, requestStart, firstTextAt, useFast);
       note.text = trimmed;
       session.notes.push(note);
       renderFeed();
@@ -1637,10 +1680,31 @@ async function runComment(trigger, opts = {}) {
       note.text = buffered.trimStart();
       updateCardText(note);
     }
-  });
+  };
 
-  const final = await stream.finalMessage();
-  trackUsage(final.model || S.commentModel, final.usage);
+  let final;
+  try {
+    const stream = claude().beta.messages.stream(params);
+    stream.on("text", onText);
+    final = await stream.finalMessage();
+  } catch (err) {
+    // Fast mode has its own, smaller rate limit and isn't available everywhere.
+    // If it fails before any text was shown, retry once at standard speed.
+    const A = AnthropicSDK.Anthropic;
+    const fastProblem = useFast && !shown && (err instanceof A.RateLimitError || err instanceof A.BadRequestError ||
+      err instanceof A.PermissionDeniedError || err instanceof A.InternalServerError);
+    if (!fastProblem) throw err;
+    if (!runComment.fastWarned) { toast("Fast mode isn't available right now; using normal speed."); runComment.fastWarned = true; setTimeout(() => { runComment.fastWarned = false; }, 300000); }
+    delete params.speed;
+    useFast = false;
+    buffered = "";
+    const stream = claude().beta.messages.stream(params);
+    stream.on("text", onText);
+    final = await stream.finalMessage();
+  }
+  // usage.speed reports what actually ran, so fast-mode tokens are priced correctly.
+  const ranFast = final.usage?.speed === "fast" || (useFast && final.usage?.speed == null);
+  trackUsage((final.model || S.commentModel) + (ranFast ? FAST_SUFFIX : ""), final.usage);
   const finalText = final.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
 
   if (final.stop_reason === "refusal" || !finalText || /^PASS\b/i.test(finalText)) {
@@ -1650,10 +1714,45 @@ async function runComment(trigger, opts = {}) {
   }
   note.text = finalText;
   note.streaming = false;
-  if (!shown) { session.notes.push(note); renderFeed(); maybeVibrate(); }
+  if (!shown) {
+    note.timing = computeTiming(trigger, opts.timing, requestStart, sessionNow(), useFast);
+    session.notes.push(note); renderFeed(); maybeVibrate();
+  }
   else updateCardText(note);
   persistSoon();
   return true;
+}
+
+/**
+ * Build the ⏱ readout for a note. All times are session seconds (sessionNow()).
+ *   tm (from the scheduler): { spokenAt, transcribedAt, gateStart, gateEnd } for
+ *   automatic notes, { askedAt } for Ask. Missing parts are simply left out.
+ * Clock note: spokenAt comes from Deepgram's audio timestamps and the rest from the
+ * page clock; they agree to within a fraction of a second, so values are clamped ≥ 0.
+ */
+function computeTiming(trigger, tm = {}, requestStart, shownAt, fast) {
+  const d = (a, b) => (a == null || b == null ? null : Math.max(0, b - a));
+  const f = (x) => `${x.toFixed(1)}s`;
+  const parts = [];
+  let total;
+  if (trigger === "gate" && tm.spokenAt != null) {
+    total = d(tm.spokenAt, shownAt);
+    const transcribe = d(tm.spokenAt, tm.transcribedAt);
+    const waited = d(tm.transcribedAt, tm.gateStart);
+    const check = d(tm.gateStart, tm.gateEnd);
+    const write = d(requestStart, shownAt);
+    if (transcribe != null) parts.push(`transcription ${f(transcribe)}`);
+    if (waited != null && waited >= 0.1) parts.push(`waited in queue ${f(waited)}`);
+    if (check != null) parts.push(`"comment?" check ${f(check)}`);
+    parts.push(`${fast ? "fast " : ""}note started ${f(write)}`);
+    return { total, fast, breakdown: `Sentence ended → note appeared: ${f(total)} (${parts.join(" + ")})` };
+  }
+  if (trigger === "ask" && tm.askedAt != null) {
+    total = d(tm.askedAt, shownAt);
+    return { total, fast, breakdown: `Ask → answer appeared: ${f(total)}${fast ? " (fast mode)" : ""}` };
+  }
+  total = d(requestStart, shownAt);
+  return { total, fast, breakdown: `Request → note appeared: ${f(total)}${fast ? " (fast mode)" : ""}` };
 }
 
 function maybeVibrate() {
@@ -1737,13 +1836,17 @@ const scheduler = {
       return;
     }
     this.gateBusy = true; jobStart();
+    // For the ⏱ readout: the newest line is the one that prompts this check
+    const trigLine = session.lines[session.lines.length - 1];
+    const timing = { spokenAt: trigLine.end, transcribedAt: trigLine.receivedAt, gateStart: sessionNow() };
     try {
       const decision = await runGate();
+      timing.gateEnd = sessionNow();
       this.lastGatedCount = session.lines.length;
       if (decision.respond) {
         this.commentBusy = true;
         try {
-          const posted = await runComment("gate", decision);
+          const posted = await runComment("gate", Object.assign({}, decision, { timing }));
           if (posted) this.lastAutoNoteAt = sessionNow();
         } finally { this.commentBusy = false; }
       }
@@ -1759,7 +1862,7 @@ const scheduler = {
   async ask(question) {
     if (!session.lines.length) { toast("Nothing has been transcribed yet."); return; }
     jobStart();
-    try { await runComment("ask", { question }); }
+    try { await runComment("ask", { question, timing: { askedAt: sessionNow() } }); }
     catch (err) { reportError(err); }
     finally { jobEnd(); }
   },
@@ -1813,6 +1916,24 @@ function jobEnd() { rt.activeJobs = Math.max(0, rt.activeJobs - 1); renderStatus
  * Shown in the header and in ⚙ → Session. Estimates only.
  * ========================================================================= */
 
+/** Usage for fast-mode requests is tracked under "<model> (fast)" so it can be priced separately. */
+const FAST_SUFFIX = " (fast)";
+
+function priceFor(modelKey) {
+  const fast = modelKey.endsWith(FAST_SUFFIX);
+  const base = PRICES[fast ? modelKey.slice(0, -FAST_SUFFIX.length) : modelKey] || PRICES[DEFAULT_COMMENT_MODEL];
+  if (!fast) return base;
+  const m = FAST_PRICE_MULTIPLIER;
+  return { in: base.in * m, out: base.out * m, cacheRead: base.cacheRead * m, cacheWrite: base.cacheWrite * m };
+}
+
+/** Average ⏱ for automatic notes (sentence ended → note appeared), for the Session panel. */
+function latencyStats() {
+  const xs = session.notes.filter((n) => n.trigger === "gate" && n.timing?.total != null).map((n) => n.timing.total).sort((a, b) => a - b);
+  if (!xs.length) return null;
+  return { n: xs.length, avg: xs.reduce((a, b) => a + b, 0) / xs.length, median: xs[Math.floor(xs.length / 2)], max: xs[xs.length - 1] };
+}
+
 function trackUsage(model, usage) {
   if (!usage) return;
   const m = (session.usage.models[model] ||= { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -1828,7 +1949,7 @@ function trackUsage(model, usage) {
 function estimateCost() {
   let claudeUsd = 0;
   for (const [model, m] of Object.entries(session.usage.models)) {
-    const p = PRICES[model] || PRICES[DEFAULT_COMMENT_MODEL];
+    const p = priceFor(model);
     claudeUsd += (m.input * p.in + m.output * p.out + m.cacheRead * p.cacheRead + m.cacheWrite * p.cacheWrite) / 1e6;
   }
   const dgUsd = (session.usage.deepgramSeconds / 60) * DEEPGRAM_USD_PER_MIN;
@@ -1843,6 +1964,11 @@ function renderUsage() {
     el("table", {},
       el("tr", {}, el("td", {}, "Conversation time"), el("td", {}, fmtTime(sessionNow()))),
       el("tr", {}, el("td", {}, "Transcript lines / notes"), el("td", {}, `${session.lines.length} / ${session.notes.filter((n) => n.kind !== "error").length}`)),
+      (() => {
+        const l = latencyStats();
+        return el("tr", {}, el("td", {}, "Note delay (sentence → note)"),
+          el("td", {}, l ? `avg ${l.avg.toFixed(1)}s · median ${l.median.toFixed(1)}s · max ${l.max.toFixed(1)}s (${l.n})` : "—"));
+      })(),
       el("tr", {}, el("td", {}, "Deepgram audio"), el("td", {}, `${(session.usage.deepgramSeconds / 60).toFixed(1)} min ≈ $${c.dgUsd.toFixed(2)}`)),
       ...rows,
       el("tr", {}, el("td", {}, "Claude total"), el("td", {}, `≈ $${c.claudeUsd.toFixed(2)}`)),
@@ -1876,7 +2002,7 @@ function exportSession() {
     `Duration ${fmtTime(sessionNow())} · ${session.lines.length} transcript lines · est. cost $${estimateCost().total.toFixed(2)}`,
     "",
     "## AI notes",
-    ...session.notes.filter((n) => n.kind !== "error").map((n) => `- [${fmtTime(n.t)}] **${n.kind}**${n.pinned ? " ★" : ""}${n.dismissed ? " (dismissed)" : ""}: ${n.text}`),
+    ...session.notes.filter((n) => n.kind !== "error").map((n) => `- [${fmtTime(n.t)}] **${n.kind}**${n.pinned ? " ★" : ""}${n.dismissed ? " (dismissed)" : ""}${n.timing?.total != null ? ` (⏱ ${n.timing.total.toFixed(1)}s${n.timing.fast ? ", fast" : ""})` : ""}: ${n.text}`),
     "",
     "## Notes ledger",
     session.ledger || "(none)",
@@ -1948,7 +2074,7 @@ function startDemo() {
     const [speaker, text, cues, tone] = DEMO_SCRIPT[i++];
     const now = sessionNow();
     const dur = Math.max(1.5, text.split(" ").length * 0.33);
-    addLine({ speaker, text, start: now, end: now + dur, wordCount: text.split(" ").length, fillers: 0, rms: 0, cues: cues || [], tone: tone || "" });
+    addLine({ speaker, text, start: Math.max(0, now - dur), end: now, wordCount: text.split(" ").length, fillers: 0, rms: 0, cues: cues || [], tone: tone || "" });
     rt.demoTimer = setTimeout(step, (window.DEMO_STEP_MS || 3500));
   };
   step();

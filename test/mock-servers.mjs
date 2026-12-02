@@ -41,6 +41,8 @@ export const DG_SCRIPT = [
 export async function startMockServers({ htmlPath, port = 0 }) {
   const log = { anthropic: [], deepgram: { connections: [], bytes: 0, controlMessages: [] }, gemini: [] };
   let commentCount = 0;
+  // Test switch: when true, fast-mode requests get a 429 (fast mode has its own rate limit)
+  const control = { rejectFast: false };
   let gateCount = 0;
 
   const cors = {
@@ -75,7 +77,14 @@ export async function startMockServers({ htmlPath, port = 0 }) {
         }
 
         const userText = JSON.stringify(json.messages);
-        const usage = { input_tokens: 1200, output_tokens: 60, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+        const usage = { input_tokens: 1200, output_tokens: 60, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, speed: json.speed === "fast" ? "fast" : "standard" };
+
+        if (json.speed === "fast" && control.rejectFast) {
+          entry.kind = "rejected-fast";
+          // x-should-retry: false stops the SDK's own retries, so the page's fallback runs at once
+          res.writeHead(429, { ...cors, "content-type": "application/json", "x-should-retry": "false" });
+          return res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "fast mode rate limit" } }));
+        }
 
         // Gate: structured output request → JSON decision. Alternate yes/no.
         if (json.output_config?.format?.type === "json_schema") {
@@ -155,6 +164,7 @@ export async function startMockServers({ htmlPath, port = 0 }) {
     port: actualPort,
     origin: `http://localhost:${actualPort}`,
     log,
+    control,
     close: () => new Promise((r) => { wss.close(); server.closeAllConnections?.(); server.close(r); }),
   };
 }

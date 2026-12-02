@@ -161,6 +161,12 @@ console.log("\nScenario 1: desktop, live microphone → Deepgram → Claude");
   const shownAuto = notes.filter((n) => n.trigger === "gate").length;
   check("gate-approved notes appear as cards", shownAuto >= 1 && (await page.locator(".card").count()) >= 1);
   check("PASS replies never become cards", notes.every((n) => !/^PASS/.test(n.text)) && shownAuto === comments.length - passReplies, `comments=${comments.length} pass=${passReplies} shown=${shownAuto}`);
+  const timed = notes.filter((n) => n.trigger === "gate");
+  check("automatic notes carry a ⏱ readout with a stage breakdown",
+    timed.length >= 1 && timed.every((n) => n.timing && n.timing.total >= 0 && n.timing.total < 30 && /transcription .* "comment\?" check .* note started/.test(n.timing.breakdown)),
+    JSON.stringify(timed.map((n) => n.timing)));
+  check("⏱ badge shown on cards", (await page.locator(".card .timing").count()) >= 1 && /⏱ \d+\.\ds/.test(await page.locator(".card .timing").first().textContent()));
+  check("standard speed when fast mode is off", mock.log.anthropic.filter((r) => r.kind === "comment").every((r) => r.body.speed === undefined));
   check("feed shows newest note first", await page.evaluate(() => {
     const ids = [...document.querySelectorAll(".card")].map((c) => Number(c.dataset.id));
     return ids.every((id, i) => i === 0 || id < ids[i - 1]);
@@ -414,6 +420,65 @@ console.log("\nScenario 5: saved instruction sets");
   await page.click("#btnNewSession");
   check("New session keeps saved sets", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 2 && (await rc(() => window.__roomCopilot.session.lines.length)) === 0);
   check("no uncaught page errors (sets)", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
+/* =====================================================================
+ * Scenario 6: fast mode switch + timing readout
+ * ===================================================================== */
+console.log("\nScenario 6: fast mode and timing");
+{
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(([b, k]) => {
+    window.DEMO_STEP_MS = 400;
+    if (!localStorage.getItem("roomCopilot.settings.v1")) localStorage.setItem("roomCopilot.settings.v1", JSON.stringify({
+      anthropicKey: k.anthropic, anthropicBaseURL: `${b}/anthropic`, frequency: 5,
+    }));
+  }, [base, TEST_KEYS]);
+  const page = await ctx.newPage();
+  const errors = []; watchErrors(page, errors);
+  await page.goto(base);
+  await page.click("#btnSettings");
+  await page.check("#fastMode");
+  await page.click("#settingsDrawer [data-close]");
+  await page.reload();
+  check("fast mode switch persists", await page.isChecked("#fastMode"));
+
+  const before = mock.log.anthropic.length;
+  await page.evaluate(() => window.__roomCopilot.startDemo());
+  check("demo notes appear with fast mode on", await waitFor(page, () => window.__roomCopilot.session.notes.some((n) => n.trigger === "gate"), null, 20000));
+  await waitFor(page, () => window.__roomCopilot.rt.mode === "idle", null, 20000);
+  const reqs = mock.log.anthropic.slice(before);
+  check("note requests send speed: \"fast\"", reqs.filter((r) => r.kind === "comment").length >= 1 && reqs.filter((r) => r.kind === "comment").every((r) => r.body.speed === "fast"));
+  check("the Haiku check never sends speed", reqs.filter((r) => r.kind === "gate").every((r) => r.body.speed === undefined));
+  const notes = await page.evaluate(() => window.__roomCopilot.session.notes.filter((n) => n.trigger === "gate"));
+  check("demo notes have a plausible ⏱ (0–20 s) flagged fast", notes.length >= 1 && notes.every((n) => n.timing.total >= 0 && n.timing.total < 20 && n.timing.fast), JSON.stringify(notes.map((n) => n.timing)));
+  check("card shows ⚡ for fast notes", /⚡/.test(await page.locator(".card .timing").first().textContent()));
+  const usageKeys = await page.evaluate(() => Object.keys(window.__roomCopilot.session.usage.models));
+  check("fast-mode tokens tracked separately for pricing", usageKeys.includes("claude-opus-5-5 (fast)"), JSON.stringify(usageKeys));
+
+  // Fast mode rejected → falls back to standard speed, note still appears
+  mock.control.rejectFast = true;
+  const n0 = await page.evaluate(() => window.__roomCopilot.session.notes.length);
+  const before2 = mock.log.anthropic.length;
+  await page.click("#btnAsk");
+  check("when fast mode is refused, the note still arrives at normal speed",
+    await waitFor(page, (n) => window.__roomCopilot.session.notes.length > n, n0, 10000));
+  const r2 = mock.log.anthropic.slice(before2);
+  check("…by retrying once without speed", r2.some((r) => r.kind === "rejected-fast") && r2.some((r) => r.kind === "ask" && r.body.speed === undefined));
+  check("…and says so once", /Fast mode isn't available/.test(await page.textContent("#toasts")));
+  const askNote = await page.evaluate(() => window.__roomCopilot.session.notes.at(-1));
+  check("Ask answer has a ⏱ (tap → answer)", askNote.timing && /^Ask → answer appeared/.test(askNote.timing.breakdown) && !askNote.timing.fast);
+  mock.control.rejectFast = false;
+
+  await page.click("#btnSettings");
+  check("Session panel shows average note delay", /avg \d+\.\ds · median/.test(await page.textContent("#usageBox")));
+  await page.screenshot({ path: path.join(shots, "desktop-speed-settings.png") });
+  await page.click("#settingsDrawer [data-close]");
+  await page.locator(".card .timing").first().click();
+  check("tapping ⏱ shows the breakdown (for phones)", await waitFor(page, () => /→/.test(document.querySelector("#toasts").innerText), null, 3000));
+  await page.screenshot({ path: path.join(shots, "desktop-timing.png") });
+  check("no uncaught page errors (fast mode)", errors.length === 0, errors.join(" | "));
   await ctx.close();
 }
 
