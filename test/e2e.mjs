@@ -343,6 +343,12 @@ console.log("\nScenario 5: saved instruction sets");
   await page.click("#btnSettings");
   const rc = (fn) => page.evaluate(fn);
 
+  // Built-in "Sunday sermon" set is offered on first run
+  check("built-in 'Sunday sermon' set is offered on first run",
+    JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets))) === '["Sunday sermon"]' &&
+    (await page.locator('#setSelect option[value="Sunday sermon"]').count()) === 1);
+  check("built-in set has no active selection until chosen", (await page.inputValue("#setSelect")) === "");
+
   // Build and save set 1
   await page.fill("#instructions", "Board meeting: focus on financial risk and runway.");
   await page.locator('[data-preset="devil"]').click();
@@ -365,7 +371,7 @@ console.log("\nScenario 5: saved instruction sets");
   await page.locator("#frequency").evaluate((e) => { e.value = "4"; e.dispatchEvent(new Event("input")); });
   await page.fill("#setName", "1:1 coaching");
   await page.press("#setName", "Enter");
-  check("save a second set (Enter key)", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 2);
+  check("save a second set (Enter key)", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 3);
 
   // Load set 1 and verify every field + the UI
   await page.selectOption("#setSelect", "Board meeting");
@@ -388,7 +394,7 @@ console.log("\nScenario 5: saved instruction sets");
   // Persistence
   await page.reload();
   await page.click("#btnSettings");
-  check("sets and the active set survive a reload", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 2 && (await page.inputValue("#setSelect")) === "Board meeting");
+  check("sets and the active set survive a reload", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 3 && (await page.inputValue("#setSelect")) === "Board meeting");
 
   // Unsaved changes → confirm before switching
   await page.fill("#instructions", "temporary edit");
@@ -401,16 +407,16 @@ console.log("\nScenario 5: saved instruction sets");
   const exportPath = await dl.path();
   const exported = readFileSync(exportPath, "utf8");
   const parsed = JSON.parse(exported);
-  check("export file contains both sets", parsed.type === "instruction-sets" && Object.keys(parsed.sets).length === 2);
+  check("export file contains all three sets", parsed.type === "instruction-sets" && Object.keys(parsed.sets).length === 3);
   check("export file contains no API keys", !exported.includes(TEST_KEYS.anthropic) && !exported.includes(TEST_KEYS.deepgram) && !/Key"/.test(exported));
 
   // Delete, then import back
   await page.selectOption("#setSelect", "Board meeting");
   await page.click("#btnDeleteSet");
-  check("delete removes the set", JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets))) === '["1:1 coaching"]');
+  check("delete removes the set", JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets).sort())) === '["1:1 coaching","Sunday sermon"]');
   await page.setInputFiles("#importSetsFile", exportPath);
-  check("import restores sets (merge by name)", await waitFor(page, () => Object.keys(window.__roomCopilot.sets).length === 2, null, 5000) &&
-    /Imported 2 sets \(1 replaced\)/.test(await page.textContent("#toasts")));
+  check("import restores sets (merge by name)", await waitFor(page, () => Object.keys(window.__roomCopilot.sets).length === 3, null, 5000) &&
+    /Imported 3 sets \(2 replaced\)/.test(await page.textContent("#toasts")));
 
   // Bad file is rejected cleanly
   await page.setInputFiles("#importSetsFile", { name: "junk.json", mimeType: "application/json", buffer: Buffer.from('{"hello":1}') });
@@ -418,7 +424,30 @@ console.log("\nScenario 5: saved instruction sets");
 
   // New session clears the conversation but not the sets
   await page.click("#btnNewSession");
-  check("New session keeps saved sets", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 2 && (await rc(() => window.__roomCopilot.session.lines.length)) === 0);
+  check("New session keeps saved sets", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 3 && (await rc(() => window.__roomCopilot.session.lines.length)) === 0);
+
+  // Sunday sermon: loading it sets up a sermon-shaped prompt (settings drawer is still open here)
+  await page.selectOption("#setSelect", "Sunday sermon");
+  const sermon = await rc(() => ({ S: window.__roomCopilot.S, chipsOn: [...document.querySelectorAll('#presetChips .chip[aria-pressed="true"]')].map((c) => c.dataset.preset).sort() }));
+  check("'Sunday sermon' loads sermon presets, sparing frequency, tone off",
+    JSON.stringify(sermon.chipsOn) === '["connections","sermon"]' && sermon.S.frequency === 2 && sermon.S.connectionMinutes === 8 &&
+    !sermon.S.toneHints && !sermon.S.toneAudio && /worship sermon/.test(sermon.S.instructions) && /pew/.test(sermon.S.background), JSON.stringify(sermon.chipsOn));
+  await rc(() => window.__roomCopilot.session.lines.push({ id: 1, speaker: 0, text: "Turn with me to Romans chapter eight, verse twenty-eight.", start: 0, end: 3, cues: [], tone: "" }));
+  const beforeSermon = mock.log.anthropic.length;
+  await page.click("#settingsDrawer [data-close]");
+  await page.click("#btnAsk");
+  await waitFor(page, (n) => document.querySelectorAll(".card").length >= 1, null, 10000);
+  const sermonReq = mock.log.anthropic.slice(beforeSermon).find((r) => r.kind === "ask");
+  check("Claude receives the sermon instructions", /Sermon notes:/.test(sermonReq?.body.system || "") && /worship sermon/.test(sermonReq?.body.system || "") &&
+    !/Devil's advocate|Coach me/.test(sermonReq?.body.system || ""));
+
+  // A deleted built-in set stays deleted after a reload
+  await page.click("#btnSettings");
+  await page.click("#btnDeleteSet");
+  await page.reload();
+  await page.click("#btnSettings");
+  check("a deleted built-in set doesn't come back", !(await rc(() => Object.keys(window.__roomCopilot.sets))).includes("Sunday sermon"));
+
   check("no uncaught page errors (sets)", errors.length === 0, errors.join(" | "));
   await ctx.close();
 }

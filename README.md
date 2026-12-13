@@ -56,7 +56,7 @@ The keys are **not encrypted**: anyone using your browser could read them. Use s
 
 ### Settings that shape the commentary
 
-- **Presets** (tap any combination): Follow-up questions, Connections & contradictions, Commitments & open items, Devil's advocate, Gaps & blind spots, Tone & dynamics, Fact check, Coach me.
+- **Presets** (tap any combination): Follow-up questions, Connections & contradictions, Commitments & open items, Devil's advocate, Gaps & blind spots, Tone & dynamics, Fact check, Coach me, Sermon notes.
 - **Your instructions & constraints:** free text. It takes priority over the presets.
 - **How often should it speak:** five levels, from "only when important" (at most one automatic note every 3 minutes) to "chatty" (every 8 seconds at most). This changes both how picky the AI is and a minimum gap between notes. Ask ignores the gap.
 - **Max words per note** (default 40).
@@ -107,6 +107,8 @@ Save a setup once and reuse it for similar conversations, e.g. "Board meeting", 
 - **Export / Import:** downloads all sets as a small `.json` file, or loads one. Use this to move your sets from the laptop to the phone, or as a backup. Importing merges by name, and sets with the same name are replaced.
 
 Saved sets live in the browser like your keys do: they survive reloads and **New session**, but are per device and per address. That's why Export/Import exists.
+
+**Built-in set: "Sunday sermon".** The dropdown includes this set the first time the page opens. It turns on *Sermon notes* (main points in order, every Scripture reference, illustrations, application) and *Connections*. It speaks sparingly, runs the connection pass every 8 minutes, and turns tone analysis off. Its instructions tell Claude the sermon is a one-way talk: no coaching, no lines to say aloud, no arguing with the preacher, and now and then a discussion question for a men's group. You can edit it like any other set. If you delete it, it doesn't come back.
 
 ---
 
@@ -215,7 +217,7 @@ npm test                 # 83 checks; needs ffmpeg for the fake-mic audio file
 - running from a `file://` path,
 - the ⏱ timing readout (breakdown, ⚡ marker, session average, tap to show on phones),
 - fast mode: `speed: "fast"` sent only on note requests, priced separately, and falling back to normal speed when refused,
-- saved instruction sets: save, edit status, load (screen and what Claude receives), confirm before discarding edits, reload, export without keys, delete, import/merge, rejecting a bad file, and surviving New session.
+- saved instruction sets: save, edit status, load (screen and what Claude receives), confirm before discarding edits, reload, export without keys, delete, import/merge, rejecting a bad file, surviving New session, and the built-in "Sunday sermon" set (offered once, loads correctly, stays deleted).
 
 **Not yet tested:** the real Deepgram, Anthropic and Gemini services. That needs real keys; see the first-run checklist below.
 

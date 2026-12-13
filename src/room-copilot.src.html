@@ -439,6 +439,7 @@ const PRESETS = {
   tone:        { label: "Tone & dynamics", text: "Notice tone and group dynamics: sarcasm, hesitation, tension, someone being talked over, agreement that sounds reluctant. Treat tone cues as hints and say how sure you are." },
   facts:       { label: "Fact check", text: "Flag factual claims that look wrong or need a source, and say briefly what to verify." },
   coach:       { label: "Coach me", text: "Coach the user on how they are communicating: clarity, listening, whether they are dominating or holding back, and what to say next." },
+  sermon:      { label: "Sermon notes", text: "This is a sermon or talk with one main speaker. As each main point is made, note it in a few words with its number in the sequence. Capture every Scripture reference cited (book chapter:verse, plus a few words on what it says), the main passage being preached, memorable illustrations, and the practical application. If a reference sounds misquoted or misattributed, give the likely correct one." },
 };
 const DEFAULT_PRESETS = ["questions", "connections", "commitments"];
 
@@ -838,6 +839,45 @@ function renderFrequencyLabel() {
  * ========================================================================= */
 
 const SETS_KEY = "roomCopilot.instructionSets.v1";
+const SEEDED_SETS_KEY = "roomCopilot.builtinSetsSeeded.v1";
+
+/**
+ * Ready-made sets added to the dropdown the first time the page runs with them.
+ * Each is added once per browser: after that it is an ordinary set the user can
+ * edit or delete, and a deleted one does not come back.
+ */
+const BUILTIN_SETS = {
+  "Sunday sermon": {
+    presets: ["sermon", "connections"],
+    instructions: [
+      "This is a Sunday morning worship sermon, not a discussion. Nobody responds to the preacher, so don't suggest things to say aloud, don't coach me, and don't comment on tone or delivery.",
+      "Give me quiet, useful notes: the outline as it builds, Scripture references, cross-references that shed light on the main passage, and how each point ties back to that passage.",
+      "Be respectful. Don't argue with the preacher; if something is worth checking theologically or historically, phrase it as something to look up later.",
+      "When a point clearly lands, now and then suggest one discussion question I could take to my men's group.",
+    ].join("\n"),
+    frequency: 2,
+    maxWords: 40,
+    connectionMinutes: 8,
+    background: "Sunday morning worship service at my church. One pastor preaches for about 30 to 45 minutes, usually from one main passage. Announcements, prayers or Scripture readings by other people may come before the sermon. The audio comes from my phone in the pew, so expect recognition errors in names and Bible book titles.",
+    speakerNames: "",
+    toneHints: false,
+    toneAudio: false,
+  },
+};
+
+/** Add any built-in set this browser hasn't been given yet (never overwrites a same-named set). */
+function seedBuiltinSets() {
+  const seeded = storageGet(SEEDED_SETS_KEY);
+  const done = Array.isArray(seeded) ? seeded : [];
+  let added = false;
+  for (const [name, raw] of Object.entries(BUILTIN_SETS)) {
+    if (done.includes(name)) continue;
+    if (!instructionSets[name]) { instructionSets[name] = cleanSet(raw); added = true; }
+    done.push(name);
+  }
+  if (added) saveSets();
+  storageSet(SEEDED_SETS_KEY, done);
+}
 const SET_FIELDS = ["presets", "instructions", "frequency", "maxWords", "connectionMinutes",
   "background", "speakerNames", "toneHints", "toneAudio"];
 
@@ -970,6 +1010,7 @@ function initInstructionSets() {
     const set = cleanSet(raw);
     if (set) instructionSets[name] = set; else delete instructionSets[name];
   }
+  seedBuiltinSets();
   $("#setSelect").addEventListener("change", (e) => { if (e.target.value) loadSet(e.target.value); });
   $("#btnSaveSet").addEventListener("click", () => saveSetAs($("#setName").value));
   $("#setName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveSetAs($("#setName").value); } });
