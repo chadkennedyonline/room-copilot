@@ -56,7 +56,7 @@ The keys are **not encrypted**: anyone using your browser could read them. Use s
 
 ### Settings that shape the commentary
 
-- **Presets** (tap any combination): Follow-up questions, Connections & contradictions, Commitments & open items, Devil's advocate, Gaps & blind spots, Tone & dynamics, Fact check, Coach me, Sermon notes.
+- **Presets** (tap any combination): Follow-up questions, Connections & contradictions, Commitments & open items, Devil's advocate, Gaps & blind spots, Tone & dynamics, Fact check, Coach me, Answer questions heard, Bible commentary, Sermon notes.
 - **Your instructions & constraints:** free text. It takes priority over the presets.
 - **How often should it speak:** five levels, from "only when important" (at most one automatic note every 3 minutes) to "chatty" (every 8 seconds at most). This changes both how picky the AI is and a minimum gap between notes. Ask ignores the gap.
 - **Max words per note** (default 40).
@@ -109,6 +109,29 @@ Save a setup once and reuse it for similar conversations, e.g. "Board meeting", 
 Saved sets live in the browser like your keys do: they survive reloads and **New session**, but are per device and per address. That's why Export/Import exists.
 
 **Built-in set: "Sunday sermon".** The dropdown includes this set the first time the page opens. It turns on *Sermon notes* (main points in order, every Scripture reference, illustrations, application) and *Connections*. It speaks sparingly, runs the connection pass every 8 minutes, and turns tone analysis off. Its instructions tell Claude the sermon is a one-way talk: no coaching, no lines to say aloud, no arguing with the preacher, and now and then a discussion question for a men's group. You can edit it like any other set. If you delete it, it doesn't come back.
+
+**Built-in set: "Tuesday men's group".** This set is for a small-group Bible study. It turns on *Answer questions heard* (when someone in the room asks a question, Claude answers it so you can pass it on), *Bible commentary* (background, Hebrew and Greek word meanings, cross-references, where interpretations differ) and *Connections*. It also turns on **Show verses**. It speaks fairly often, allows 60-word notes, and turns tone analysis off. Its instructions keep anything personal the men share out of the notes. It doesn't change your Bible version.
+
+### Bible verses
+
+With ⚙ → Bible → **Show verses** on, a verse card appears whenever someone cites a book, chapter and verse. Each card shows the reference, the version, and the text. Examples:
+
+- "John 3:16"
+- "Romans chapter eight, verse twenty-eight"
+- "First Corinthians 13:4 through 7"
+- "Jude 24"
+
+A reference split across two lines is still found. Chapter-only references ("Psalm 23") are skipped, and so is a repeat of the same passage within 10 minutes. Ranges stop at 20 verses.
+
+Pick the **Bible version** under ⚙ → Bible:
+
+| Versions | Where the text comes from |
+|---|---|
+| BSB, KJV, WEB, ASV | bible-api.com: free, no key, no Claude cost. Limit 15 lookups per 30 seconds. |
+| ESV | api.esv.org, with your own free key (⚙ → API keys → ESV API key; create one at api.esv.org). Free for non-commercial use. |
+| NIV, NKJV, NLT, CSB, NASB | No free service offers these, so Claude writes the passage from memory. The card says so; check the wording. Each lookup is one small Claude request. Without an ESV key, ESV works this way too. |
+
+Claude is also told your version, so it uses it when it quotes Scripture in its own notes. It sees the verse cards and won't repeat them.
 
 ---
 
@@ -217,7 +240,8 @@ npm test                 # 83 checks; needs ffmpeg for the fake-mic audio file
 - running from a `file://` path,
 - the ⏱ timing readout (breakdown, ⚡ marker, session average, tap to show on phones),
 - fast mode: `speed: "fast"` sent only on note requests, priced separately, and falling back to normal speed when refused,
-- saved instruction sets: save, edit status, load (screen and what Claude receives), confirm before discarding edits, reload, export without keys, delete, import/merge, rejecting a bad file, surviving New session, and the built-in "Sunday sermon" set (offered once, loads correctly, stays deleted).
+- saved instruction sets: save, edit status, load (screen and what Claude receives), confirm before discarding edits, reload, export without keys, delete, import/merge, rejecting a bad file, surviving New session, the built-in "Sunday sermon" set (offered once, loads correctly, stays deleted).
+- Bible verses: spoken-reference parsing (number words, "First", split lines, one-chapter books, chapter-only and names ignored), bible-api.com and ESV lookups with the right key and options, NIV written by Claude and marked, repeat and not-found handling, and the "Tuesday men's group" set and what Claude is told.
 
 **Not yet tested:** the real Deepgram, Anthropic and Gemini services. That needs real keys; see the first-run checklist below.
 

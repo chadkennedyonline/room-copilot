@@ -64,7 +64,7 @@
     --ok: #15803d; --warn: #b45309; --err: #b91c1c;
     --k-question: #2563eb; --k-connection: #7c3aed; --k-challenge: #dc2626;
     --k-gap: #d97706; --k-commitment: #059669; --k-tone: #db2777;
-    --k-fact: #0891b2; --k-insight: #4b5563; --k-ask: #c2410c;
+    --k-fact: #0891b2; --k-insight: #4b5563; --k-ask: #c2410c; --k-verse: #92400e;
     --radius: 12px; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 2px 8px rgba(0,0,0,.05);
   }
   @media (prefers-color-scheme: dark) {
@@ -74,7 +74,7 @@
       --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
       --k-question: #60a5fa; --k-connection: #a78bfa; --k-challenge: #f87171;
       --k-gap: #fbbf24; --k-commitment: #34d399; --k-tone: #f472b6;
-      --k-fact: #22d3ee; --k-insight: #9ca3af; --k-ask: #fb923c;
+      --k-fact: #22d3ee; --k-insight: #9ca3af; --k-ask: #fb923c; --k-verse: #e0a96d;
       --shadow: 0 1px 2px rgba(0,0,0,.4);
     }
   }
@@ -84,7 +84,7 @@
     --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
     --k-question: #60a5fa; --k-connection: #a78bfa; --k-challenge: #f87171;
     --k-gap: #fbbf24; --k-commitment: #34d399; --k-tone: #f472b6;
-    --k-fact: #22d3ee; --k-insight: #9ca3af; --k-ask: #fb923c;
+    --k-fact: #22d3ee; --k-insight: #9ca3af; --k-ask: #fb923c; --k-verse: #e0a96d;
     --shadow: 0 1px 2px rgba(0,0,0,.4);
   }
 
@@ -297,6 +297,14 @@
     </fieldset>
 
     <fieldset>
+      <legend>Bible</legend>
+      <label class="check"><input type="checkbox" id="verseLookup"> <span><strong>Show verses</strong> when someone cites a reference, e.g. “John 3:16” or “Romans chapter 8, verse 28”.</span></label>
+      <label for="bibleVersion">Bible version</label>
+      <select id="bibleVersion"></select>
+      <div class="hint" id="bibleVersionHint"></div>
+    </fieldset>
+
+    <fieldset>
       <legend>Speed</legend>
       <label class="check"><input type="checkbox" id="fastMode"> <span><strong>Fast mode</strong>: Opus writes notes up to ~2.5× faster, at 2× the price for those notes (roughly +$1–3/hour). If fast mode is unavailable or busy, notes fall back to normal speed automatically.</span></label>
       <div class="hint">Each note shows ⏱ seconds from the end of the sentence that prompted it to the note appearing. Tap or hover it for the breakdown. Average below under Session.</div>
@@ -311,6 +319,8 @@
       <input type="password" id="deepgramKey" placeholder="Deepgram key" autocomplete="off">
       <label for="geminiKey">Gemini API key (only for audio tone analysis)</label>
       <input type="password" id="geminiKey" placeholder="optional" autocomplete="off">
+      <label for="esvKey">ESV API key (only for the ESV)</label>
+      <input type="password" id="esvKey" placeholder="optional, free at api.esv.org" autocomplete="off">
     </fieldset>
 
     <fieldset>
@@ -357,6 +367,8 @@
         <label for="anthropicBaseURL">Anthropic base URL</label><input type="text" id="anthropicBaseURL">
         <label for="deepgramURL">Deepgram WebSocket URL</label><input type="text" id="deepgramURL">
         <label for="geminiBaseURL">Gemini base URL</label><input type="text" id="geminiBaseURL">
+        <label for="bibleBaseURL">bible-api.com base URL</label><input type="text" id="bibleBaseURL">
+        <label for="esvBaseURL">ESV API base URL</label><input type="text" id="esvBaseURL">
       </fieldset>
     </details>
   </div>
@@ -463,6 +475,8 @@ const PRESETS = {
   tone:        { label: "Tone & dynamics", text: "Notice tone and group dynamics: sarcasm, hesitation, tension, someone being talked over, agreement that sounds reluctant. Treat tone cues as hints and say how sure you are." },
   facts:       { label: "Fact check", text: "Flag factual claims that look wrong or need a source, and say briefly what to verify." },
   coach:       { label: "Coach me", text: "Coach the user on how they are communicating: clarity, listening, whether they are dominating or holding back, and what to say next." },
+  answers:     { label: "Answer questions heard", text: "When someone in the room asks a question out loud (about the Bible, history, a word's meaning, or a fact), answer it directly so the user can pass the answer on. Lead with the answer itself, then the support. For a question about someone's personal life or an opinion only the group can settle, don't answer for them: suggest a relevant passage or a good follow-up question instead." },
+  commentary:  { label: "Bible commentary", text: "Add insightful commentary that deepens the discussion: historical and cultural background, the meaning of key Hebrew or Greek words, where the passage sits in its book's argument, and cross-references that shed light on it. Prefer the insight the group probably hasn't heard over the obvious one. Where faithful Christians interpret a text differently, say so briefly instead of picking a side." },
   sermon:      { label: "Sermon notes", text: "This is a sermon or talk with one main speaker. As each main point is made, note it in a few words with its number in the sequence. Capture every Scripture reference cited (book chapter:verse, plus a few words on what it says), the main passage being preached, memorable illustrations, and the practical application. If a reference sounds misquoted or misattributed, give the likely correct one." },
 };
 const DEFAULT_PRESETS = ["questions", "connections", "commitments"];
@@ -487,6 +501,49 @@ const KINDS = ["question", "connection", "challenge", "gap", "commitment", "tone
 /** Words Deepgram emits for hesitations when filler_words=true. */
 const FILLER_RE = /^(uh|um|uhm|umm|er|erm|hmm|mm|mhm|uh-huh)[.,!?]*$/i;
 
+/**
+ * Bible versions for verse cards (⚙ → Bible). Where the text comes from:
+ *  - bibleapi: bible-api.com, free, no key, public-domain or openly licensed texts
+ *  - esv:      api.esv.org, free for non-commercial use with the user's own key
+ *  - claude:   no free API carries these, so Claude writes the passage from memory
+ *              and the card says to check the wording
+ */
+const BIBLE_VERSIONS = {
+  BSB:  { name: "Berean Standard Bible", source: "bibleapi", id: "bsb" },
+  KJV:  { name: "King James Version", source: "bibleapi", id: "kjv" },
+  WEB:  { name: "World English Bible", source: "bibleapi", id: "web" },
+  ASV:  { name: "American Standard Version", source: "bibleapi", id: "asv" },
+  ESV:  { name: "English Standard Version", source: "esv" },
+  NIV:  { name: "New International Version", source: "claude" },
+  NKJV: { name: "New King James Version", source: "claude" },
+  NLT:  { name: "New Living Translation", source: "claude" },
+  CSB:  { name: "Christian Standard Bible", source: "claude" },
+  NASB: { name: "New American Standard Bible", source: "claude" },
+};
+const DEFAULT_BIBLE_VERSION = "BSB";
+/** Don't show the same passage again within this many seconds (people repeat references). */
+const VERSE_REPEAT_SEC = 600;
+/** Longest passage a verse card shows; longer ranges are cut here. */
+const MAX_VERSES_PER_CARD = 20;
+
+/** Book name → number of chapters. Names are matched in speech as written here. */
+const BIBLE_BOOKS = {
+  "Genesis": 50, "Exodus": 40, "Leviticus": 27, "Numbers": 36, "Deuteronomy": 34, "Joshua": 24, "Judges": 21, "Ruth": 4,
+  "1 Samuel": 31, "2 Samuel": 24, "1 Kings": 22, "2 Kings": 25, "1 Chronicles": 29, "2 Chronicles": 36, "Ezra": 10,
+  "Nehemiah": 13, "Esther": 10, "Job": 42, "Psalms": 150, "Proverbs": 31, "Ecclesiastes": 12, "Song of Solomon": 8,
+  "Isaiah": 66, "Jeremiah": 52, "Lamentations": 5, "Ezekiel": 48, "Daniel": 12, "Hosea": 14, "Joel": 3, "Amos": 9,
+  "Obadiah": 1, "Jonah": 4, "Micah": 7, "Nahum": 3, "Habakkuk": 3, "Zephaniah": 3, "Haggai": 2, "Zechariah": 14,
+  "Malachi": 4, "Matthew": 28, "Mark": 16, "Luke": 24, "John": 21, "Acts": 28, "Romans": 16, "1 Corinthians": 16,
+  "2 Corinthians": 13, "Galatians": 6, "Ephesians": 6, "Philippians": 4, "Colossians": 4, "1 Thessalonians": 5,
+  "2 Thessalonians": 3, "1 Timothy": 6, "2 Timothy": 4, "Titus": 3, "Philemon": 1, "Hebrews": 13, "James": 5,
+  "1 Peter": 5, "2 Peter": 3, "1 John": 5, "2 John": 1, "3 John": 1, "Jude": 1, "Revelation": 22,
+};
+/** Other spoken names for a book (lower case) → canonical name. */
+const BOOK_ALIASES = {
+  "psalm": "Psalms", "song of songs": "Song of Solomon", "songs of solomon": "Song of Solomon",
+  "revelations": "Revelation", "the revelation": "Revelation", "acts of the apostles": "Acts",
+};
+
 
 /* =========================================================================
  * === 2. SETTINGS & STORAGE
@@ -510,6 +567,9 @@ const DEFAULT_SETTINGS = {
   speakerNames: "",
   toneHints: true,
   toneAudio: false,
+  verseLookup: false,     // show a verse card when someone cites book chapter:verse
+  bibleVersion: DEFAULT_BIBLE_VERSION,
+  esvKey: "",
   commentModel: DEFAULT_COMMENT_MODEL,
   commentEffort: "low",
   fastMode: false,        // send speed: "fast" on commentary requests (supported models only)
@@ -519,7 +579,7 @@ const DEFAULT_SETTINGS = {
   language: "en",
   theme: "",
   activeSet: "",          // name of the saved instruction set currently in use ("" = none)
-  anthropicBaseURL: "", deepgramURL: "", geminiBaseURL: "",
+  anthropicBaseURL: "", deepgramURL: "", geminiBaseURL: "", bibleBaseURL: "", esvBaseURL: "",
 };
 
 function storageGet(key) {
@@ -650,7 +710,7 @@ function buildCard(note) {
   const kind = note.kind || "insight";
   const card = el("article", {
     class: "card" + (note.pinned ? " pinned" : "") + (kind === "error" ? " error" : ""),
-    style: `--kc: var(--k-${KINDS.includes(kind) ? kind : kind === "ask" ? "ask" : "insight"})`,
+    style: `--kc: var(--k-${KINDS.includes(kind) || kind === "ask" || kind === "verse" ? kind : "insight"})`,
     "data-id": note.id,
   },
     el("div", { class: "meta" },
@@ -791,7 +851,8 @@ function applyTheme() {
 /** Settings fields that have an input element with the same id. */
 const BOUND_FIELDS = ["instructions", "frequency", "maxWords", "connectionMinutes", "background", "speakerNames",
   "toneHints", "toneAudio", "fastMode", "anthropicKey", "deepgramKey", "geminiKey", "commentModel", "commentEffort",
-  "gateModel", "geminiModel", "deepgramModel", "language", "theme", "anthropicBaseURL", "deepgramURL", "geminiBaseURL"];
+  "gateModel", "geminiModel", "deepgramModel", "language", "theme", "anthropicBaseURL", "deepgramURL", "geminiBaseURL",
+  "verseLookup", "bibleVersion", "esvKey", "bibleBaseURL", "esvBaseURL"];
 
 /** Copy S → every input and preset chip (used at start-up and after loading a saved set). */
 function syncSettingsUI() {
@@ -804,6 +865,15 @@ function syncSettingsUI() {
     chip.setAttribute("aria-pressed", String(S.presets.includes(chip.dataset.preset)));
   });
   renderFrequencyLabel();
+  renderBibleHint();
+}
+
+function renderBibleHint() {
+  const v = BIBLE_VERSIONS[S.bibleVersion] || BIBLE_VERSIONS[DEFAULT_BIBLE_VERSION];
+  $("#bibleVersionHint").textContent =
+    v.source === "bibleapi" ? "Free text from bible-api.com. No key needed." :
+    v.source === "esv" ? (S.esvKey ? "Text from api.esv.org with your ESV key." : "Needs a free ESV API key (api.esv.org), entered under API keys. Until then Claude writes ESV verses from memory.") :
+    "No free service offers this version, so Claude writes the verses from memory. The card says to check the wording.";
 }
 
 function initSettingsUI() {
@@ -821,6 +891,10 @@ function initSettingsUI() {
     chips.append(chip);
   }
 
+  // Bible version list (must exist before syncSettingsUI sets the value)
+  $("#bibleVersion").replaceChildren(...Object.entries(BIBLE_VERSIONS).map(([abbr, v]) =>
+    el("option", { value: abbr }, `${abbr}: ${v.name}${v.source === "bibleapi" ? " (free)" : v.source === "esv" ? " (free key)" : " (Claude, from memory)"}`)));
+
   // Text / number / select / checkbox fields bound by id: write back to S on every change
   for (const id of BOUND_FIELDS) {
     const input = document.getElementById(id);
@@ -832,6 +906,7 @@ function initSettingsUI() {
       saveSettings();
       if (id === "frequency") renderFrequencyLabel();
       if (id === "theme") applyTheme();
+      if (id === "bibleVersion" || id === "esvKey") renderBibleHint();
       if (id === "speakerNames" || id === "toneHints") renderTranscript();
       if (/^anthropic/.test(id)) claudeClient = null; // rebuild client with new key / URL
       if (SET_FIELDS.includes(id)) renderSetStatus();
@@ -887,6 +962,25 @@ const BUILTIN_SETS = {
     toneHints: false,
     toneAudio: false,
   },
+  // No bibleVersion here on purpose: the version picked in ⚙ → Bible stays as it is.
+  "Tuesday men's group": {
+    presets: ["answers", "commentary", "connections"],
+    instructions: [
+      "This is my Tuesday night men's Bible study, a small-group discussion that I lead.",
+      "When someone asks a question out loud, answer it so I can pass it on: lead with the answer, back it with Scripture references, and say briefly where faithful Christians disagree.",
+      "Add commentary that deepens the discussion. Prefer what the group probably hasn't heard over the obvious.",
+      "Don't coach me, don't comment on tone, and keep anything personal the men share (struggles, prayer requests) out of your notes.",
+      "If the discussion stalls, offer one open question I could ask the group.",
+    ].join("\n"),
+    frequency: 4,
+    maxWords: 60,
+    connectionMinutes: 6,
+    background: "Tuesday night men's group at my church. I lead. Usually several men around a table working through a passage or lesson for about an hour, with open discussion and prayer requests. My phone sits on the table, so expect speaker labels and names to be wrong.",
+    speakerNames: "",
+    toneHints: false,
+    toneAudio: false,
+    verseLookup: true,
+  },
 };
 
 /** Add any built-in set this browser hasn't been given yet (never overwrites a same-named set). */
@@ -903,7 +997,7 @@ function seedBuiltinSets() {
   storageSet(SEEDED_SETS_KEY, done);
 }
 const SET_FIELDS = ["presets", "instructions", "frequency", "maxWords", "connectionMinutes",
-  "background", "speakerNames", "toneHints", "toneAudio"];
+  "background", "speakerNames", "toneHints", "toneAudio", "verseLookup", "bibleVersion"];
 
 /** name → { ...SET_FIELDS, savedAt } */
 let instructionSets = storageGet(SETS_KEY) || {};
@@ -928,7 +1022,8 @@ function cleanSet(raw) {
   if (Number.isFinite(+raw.frequency)) set.frequency = Math.min(5, Math.max(1, Math.round(+raw.frequency)));
   if (Number.isFinite(+raw.maxWords)) set.maxWords = Math.min(150, Math.max(10, +raw.maxWords));
   if (Number.isFinite(+raw.connectionMinutes)) set.connectionMinutes = Math.min(30, Math.max(0, +raw.connectionMinutes));
-  for (const f of ["toneHints", "toneAudio"]) if (typeof raw[f] === "boolean") set[f] = raw[f];
+  for (const f of ["toneHints", "toneAudio", "verseLookup"]) if (typeof raw[f] === "boolean") set[f] = raw[f];
+  if (typeof raw.bibleVersion === "string" && BIBLE_VERSIONS[raw.bibleVersion]) set.bibleVersion = raw.bibleVersion;
   if (typeof raw.savedAt === "string") set.savedAt = raw.savedAt;
   return set;
 }
@@ -1416,7 +1511,168 @@ function addLine(partial) {
   appendTranscriptLine(stored);
   persistSoon();
   if (S.toneAudio && rt.mode === "live") queueToneAnalysis(stored, absStartSample, absEndSample);
+  if (S.verseLookup) lookupScripture(stored);
   scheduler.onNewLine();
+}
+
+
+/* =========================================================================
+ * === 8b. SCRIPTURE LOOKUP
+ * When someone cites book + chapter + verse ("John 3:16", "Romans chapter
+ * eight, verse twenty-eight", "First Corinthians 13:4 through 7"), the passage
+ * is fetched in the chosen version and shown as a "verse" card. Chapter-only
+ * references ("Psalm 23") are skipped, except for one-chapter books ("Jude 24").
+ * The end of the previous line is included, so a reference split across two
+ * lines is still found; repeats within VERSE_REPEAT_SEC are skipped.
+ * ========================================================================= */
+
+const NUM_WORDS = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+const NUM_WORD_RE = new RegExp(`\\b(?:(?:a|one)\\s+hundred(?:\\s+and)?\\s*)?(?:(?:${Object.keys(NUM_WORDS).join("|")})(?:[\\s-]+(?:${Object.keys(NUM_WORDS).filter((w) => NUM_WORDS[w] < 10).join("|")}))?)?\\b`, "gi");
+
+/** "chapter eight verse twenty-eight" → "chapter 8 verse 28" (speech recognition doesn't always use digits). */
+function numberWordsToDigits(text) {
+  return text.replace(NUM_WORD_RE, (m) => {
+    if (!m.trim()) return m;
+    let n = 0;
+    const lower = m.toLowerCase();
+    if (/hundred/.test(lower)) n += 100;
+    for (const w of lower.replace(/(?:a|one)\s+hundred(?:\s+and)?/, "").split(/[\s-]+/)) if (w in NUM_WORDS) n += NUM_WORDS[w];
+    return String(n);
+  });
+}
+
+let REF_RE = null;
+const SPOKEN_BOOK = {}; // lower-case spoken name → canonical name
+function scriptureRegex() {
+  if (REF_RE) return REF_RE;
+  for (const b of Object.keys(BIBLE_BOOKS)) SPOKEN_BOOK[b.toLowerCase()] = b;
+  Object.assign(SPOKEN_BOOK, BOOK_ALIASES);
+  const names = Object.keys(SPOKEN_BOOK).sort((a, b) => b.length - a.length)
+    .map((n) => n.replace(/ /g, "\\s+"));
+  const num = "(\\d{1,3})";
+  REF_RE = new RegExp(
+    `\\b(${names.join("|")})\\.?\\s+(?:chapter\\s+)?${num}` +
+    `(?:\\s*:\\s*${num}|,?\\s+(?:verses?|versus|vs?\\.)\\s+${num}|,?\\s+${num}(?![\\d:]))?` +
+    `(?:\\s*(?:-|–|—|to|through|thru)\\s*(?:verses?\\s+)?${num})?`, "gi");
+  return REF_RE;
+}
+
+/** Find scripture references in spoken text → [{ book, chapter, from, to, display }] */
+function findScriptureRefs(rawText) {
+  let text = numberWordsToDigits(String(rawText || ""));
+  // "First Corinthians" / "1st John" / "II Kings" → "1 Corinthians" / "1 John" / "2 Kings"
+  text = text.replace(/\b(first|1st|second|2nd|third|3rd|iii|ii)\s+(?=samuel|kings|chronicles|corinthians|thessalonians|timothy|peter|john)/gi,
+    (m, p) => ({ first: "1", "1st": "1", second: "2", "2nd": "2", ii: "2", third: "3", "3rd": "3", iii: "3" })[p.toLowerCase()] + " ");
+  const re = scriptureRegex();
+  re.lastIndex = 0;
+  const out = [];
+  let m;
+  while ((m = re.exec(text))) {
+    const book = SPOKEN_BOOK[m[1].toLowerCase().replace(/\s+/g, " ")];
+    if (!book) continue;
+    let chapter = +m[2];
+    let from = +(m[3] || m[4] || m[5] || 0);
+    let to = +(m[6] || 0);
+    if (!from) {
+      // "Jude 24": one-chapter books cite the verse directly; others need a verse
+      if (BIBLE_BOOKS[book] !== 1) continue;
+      from = chapter; chapter = 1;
+    }
+    if (chapter < 1 || chapter > BIBLE_BOOKS[book] || from < 1) continue;
+    if (!to || to < from) to = from;
+    to = Math.min(to, from + MAX_VERSES_PER_CARD - 1);
+    const display = `${book} ${chapter}:${from}${to > from ? "-" + to : ""}`;
+    if (!out.some((r) => r.display === display)) out.push({ book, chapter, from, to, display });
+  }
+  return out;
+}
+
+const verseSeen = new Map(); // "John 3:16|BSB" → session time it was shown
+
+function lookupScripture(line) {
+  const prev = session.lines[session.lines.length - 2];
+  const tail = prev ? prev.text.split(/\s+/).slice(-6).join(" ") + " " : "";
+  const version = BIBLE_VERSIONS[S.bibleVersion] ? S.bibleVersion : DEFAULT_BIBLE_VERSION;
+  // Only references completed by this line: anything wholly in the previous line was handled then
+  const already = new Set(findScriptureRefs(tail).map((r) => r.display));
+  for (const ref of findScriptureRefs(tail + line.text).filter((r) => !already.has(r.display)).slice(0, 3)) {
+    const key = `${ref.display}|${version}`;
+    const now = sessionNow();
+    if ((verseSeen.get(key) ?? -1e9) > now - VERSE_REPEAT_SEC) continue;
+    verseSeen.set(key, now);
+    showVerse(ref, version, line).catch((err) => {
+      if (err?.notFound) return; // probably a mis-heard reference; stay quiet (and don't retry it)
+      verseSeen.delete(key);
+      reportError(err instanceof UserFacingError ? err : new UserFacingError(`Couldn't look up ${ref.display}: ${err?.message || err}`));
+    });
+  }
+}
+
+async function showVerse(ref, version, line) {
+  const startedAt = sessionNow();
+  jobStart();
+  let passage;
+  try { passage = await fetchPassage(ref, version); }
+  finally { jobEnd(); }
+  const note = {
+    id: session.nextId++, t: sessionNow(), trigger: "verse", kind: "verse",
+    text: `${ref.display} (${passage.version})\n${passage.text}${passage.fromMemory ? "\n(Claude's recollection of this version. Check the wording.)" : ""}`,
+    pinned: false, dismissed: false,
+    timing: { total: Math.max(0, sessionNow() - (line.end ?? startedAt)), breakdown: `Looked up in ${(sessionNow() - startedAt).toFixed(1)}s from ${passage.sourceLabel}` },
+  };
+  session.notes.push(note);
+  renderFeed();
+  persistSoon();
+}
+
+const cleanVerse = (t) => String(t || "").replace(/\s+/g, " ").trim();
+
+/** → { text, version, sourceLabel, fromMemory } */
+async function fetchPassage(ref, version) {
+  const v = BIBLE_VERSIONS[version];
+  if (v.source === "bibleapi") {
+    const base = (S.bibleBaseURL || "https://bible-api.com").replace(/\/$/, "");
+    const res = await fetch(`${base}/${encodeURIComponent(ref.display)}?translation=${v.id}`, { signal: AbortSignal.timeout(10000) });
+    if (res.status === 404) throw Object.assign(new Error("not found"), { notFound: true });
+    if (res.status === 429) throw new UserFacingError("bible-api.com is rate-limiting verse lookups; try again in a minute.");
+    if (!res.ok) throw new Error(`bible-api.com error ${res.status}`);
+    const data = await res.json();
+    const verses = Array.isArray(data.verses) ? data.verses : [];
+    if (!verses.length) throw Object.assign(new Error("not found"), { notFound: true });
+    const text = verses.length === 1 ? cleanVerse(verses[0].text) : verses.map((x) => `${x.verse} ${cleanVerse(x.text)}`).join(" ");
+    return { text, version, sourceLabel: "bible-api.com", fromMemory: false };
+  }
+  if (v.source === "esv" && S.esvKey) {
+    const base = (S.esvBaseURL || "https://api.esv.org").replace(/\/$/, "");
+    const q = new URLSearchParams({
+      q: ref.display, "include-passage-references": "false", "include-verse-numbers": String(ref.to > ref.from),
+      "include-first-verse-numbers": "false", "include-footnotes": "false", "include-footnote-body": "false",
+      "include-headings": "false", "include-short-copyright": "true", "indent-paragraphs": "0", "indent-poetry": "false",
+    });
+    const res = await fetch(`${base}/v3/passage/text/?${q}`, { headers: { Authorization: `Token ${S.esvKey}` }, signal: AbortSignal.timeout(10000) });
+    if (res.status === 401 || res.status === 403) throw new UserFacingError("api.esv.org rejected the ESV key. Check it in ⚙ → API keys.");
+    if (!res.ok) throw new Error(`api.esv.org error ${res.status}`);
+    const data = await res.json();
+    const text = cleanVerse((data.passages || [])[0]);
+    if (!text) throw Object.assign(new Error("not found"), { notFound: true });
+    return { text, version, sourceLabel: "api.esv.org", fromMemory: false };
+  }
+  // Claude from memory: versions with no free API, or ESV without a key
+  const res = await claude().messages.create({
+    model: S.commentModel,
+    max_tokens: 3000,
+    output_config: { effort: "low" },
+    system: `You quote the Bible. Reply with only the text of the requested passage in the ${v.name} (${version}), as exactly as you can recall it. For more than one verse, put each verse number before its verse. No reference line, no commentary, no quotation marks. If the reference does not exist, reply exactly NOT_FOUND.`,
+    messages: [{ role: "user", content: ref.display }],
+  });
+  trackUsage(S.commentModel, res.usage);
+  const text = res.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+  if (res.stop_reason === "refusal" || !text || /^NOT_FOUND/.test(text)) throw Object.assign(new Error("not found"), { notFound: true });
+  return { text: cleanVerse(text), version, sourceLabel: "Claude (from memory)", fromMemory: true };
 }
 
 
@@ -1605,6 +1861,13 @@ function preferencesText() {
   let out = "WHAT THE USER WANTS FROM YOU:\n" + (presets || "- Useful, specific observations about the conversation.");
   if (S.instructions.trim()) out += `\n\nTHE USER'S OWN INSTRUCTIONS (these take priority over everything above):\n${S.instructions.trim()}`;
   out += `\n\nHOW OFTEN TO SPEAK: ${FREQUENCY[S.frequency].guidance}`;
+  const bibleV = BIBLE_VERSIONS[S.bibleVersion] ? S.bibleVersion : DEFAULT_BIBLE_VERSION;
+  if (S.verseLookup || S.presets.some((k) => ["answers", "commentary", "sermon"].includes(k))) {
+    out += `\n\nBIBLE VERSION: when you quote Scripture, use the ${BIBLE_VERSIONS[bibleV].name} (${bibleV}).`;
+  }
+  if (S.verseLookup) {
+    out += " The app automatically shows a verse card whenever someone cites a reference; those cards appear among the earlier notes as (verse). Never repeat their text or write a note just to show a cited verse.";
+  }
   return out;
 }
 
@@ -2090,7 +2353,7 @@ function resetSession() {
   if (rt.mode !== "idle") stopSession();
   session = newSession();
   Object.assign(scheduler, { lastAutoNoteAt: -1e9, lastGatedCount: 0, ledgerCount: 0, lastLedgerAt: 0, connCount: 0, lastConnAt: 0, gatePending: false });
-  paceStats.clear(); loudness.length = 0;
+  paceStats.clear(); loudness.length = 0; verseSeen.clear();
   storageRemove(SESSION_KEY);
   renderFeed(); renderTranscript(); renderStatus(); renderUsage();
 }
@@ -2247,7 +2510,7 @@ function init() {
 }
 
 // Expose a few internals for automated tests (harmless in normal use).
-window.__roomCopilot = { S, get session() { return session; }, get sets() { return instructionSets; }, scheduler, rt, addLine, startDemo, resetSession };
+window.__roomCopilot = { S, get session() { return session; }, get sets() { return instructionSets; }, scheduler, rt, addLine, startDemo, resetSession, findScriptureRefs };
 
 init();
 </script>

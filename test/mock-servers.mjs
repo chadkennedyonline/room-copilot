@@ -6,6 +6,8 @@
 //   POST /anthropic/v1/messages → Anthropic Messages API mock (JSON and SSE streaming)
 //   WS   /deepgram             → Deepgram live-transcription mock (WebSocket)
 //   POST /gemini/v1beta/models/<model>:generateContent → Gemini mock (tone JSON)
+//   GET  /bible/<reference>?translation=<id> → bible-api.com mock (verse JSON; "Genesis 1:99" → 404)
+//   GET  /esv/v3/passage/text/?q=<reference> → api.esv.org mock (needs "Token esv-test-000")
 //
 // Every request is recorded in `log` so tests can assert on what the page sent
 // (headers, model names, prompt structure, audio bytes, auth subprotocol, …).
@@ -14,7 +16,7 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { WebSocketServer } from "ws";
 
-export const TEST_KEYS = { anthropic: "sk-ant-test-123", deepgram: "dg-test-456", gemini: "gm-test-789" };
+export const TEST_KEYS = { anthropic: "sk-ant-test-123", deepgram: "dg-test-456", gemini: "gm-test-789", esv: "esv-test-000" };
 
 /** Scripted utterances the Deepgram mock "hears". Times are seconds of received audio. */
 export const DG_SCRIPT = [
@@ -39,7 +41,7 @@ export const DG_SCRIPT = [
 ];
 
 export async function startMockServers({ htmlPath, port = 0 }) {
-  const log = { anthropic: [], deepgram: { connections: [], bytes: 0, controlMessages: [] }, gemini: [] };
+  const log = { anthropic: [], deepgram: { connections: [], bytes: 0, controlMessages: [] }, gemini: [], bible: [], esv: [] };
   let commentCount = 0;
   // Test switch: when true, fast-mode requests get a 429 (fast mode has its own rate limit)
   const control = { rejectFast: false };
@@ -62,6 +64,30 @@ export async function startMockServers({ htmlPath, port = 0 }) {
       }
 
       const body = await readBody(req);
+
+      // ---------------- bible-api.com ----------------
+      if (req.method === "GET" && req.url.startsWith("/bible/")) {
+        const u = new URL(req.url, "http://x");
+        const ref = decodeURIComponent(u.pathname.slice("/bible/".length));
+        const translation = u.searchParams.get("translation");
+        log.bible.push({ ref, translation });
+        if (ref === "Genesis 1:99") { res.writeHead(404, { ...cors, "content-type": "application/json" }); return res.end('{"error":"not found"}'); }
+        const m = ref.match(/^(.+) (\d+):(\d+)(?:-(\d+))?$/);
+        const from = +m[3], to = +(m[4] || m[3]);
+        const verses = [];
+        for (let v = from; v <= to; v++) verses.push({ book_name: m[1], chapter: +m[2], verse: v, text: `Mock ${translation} text of ${m[1]} ${m[2]}:${v}\n with a line break.` });
+        res.writeHead(200, { ...cors, "content-type": "application/json" });
+        return res.end(JSON.stringify({ reference: ref, verses, text: verses.map((x) => x.text).join(""), translation_id: translation }));
+      }
+
+      // ---------------- api.esv.org ----------------
+      if (req.method === "GET" && req.url.startsWith("/esv/v3/passage/text/")) {
+        const u = new URL(req.url, "http://x");
+        log.esv.push({ q: u.searchParams.get("q"), auth: req.headers.authorization, params: Object.fromEntries(u.searchParams) });
+        if (req.headers.authorization !== `Token ${TEST_KEYS.esv}`) { res.writeHead(401, { ...cors, "content-type": "application/json" }); return res.end('{"detail":"Invalid token."}'); }
+        res.writeHead(200, { ...cors, "content-type": "application/json" });
+        return res.end(JSON.stringify({ query: u.searchParams.get("q"), passages: [`Mock ESV text of ${u.searchParams.get("q")}. (ESV)`] }));
+      }
 
       // ---------------- Anthropic ----------------
       if (req.method === "POST" && req.url.startsWith("/anthropic/v1/messages")) {
@@ -109,6 +135,12 @@ export async function startMockServers({ htmlPath, port = 0 }) {
           }
           entry.replyText = text;
           return sendStream(res, json, text, usage);
+        }
+
+        // Verse text written by Claude (versions with no free API)
+        if (/^You quote the Bible/.test(json.system || "")) {
+          entry.kind = "verse";
+          return sendMessage(res, json, "8 For it is by grace you have been saved, through faith. 9 Not by works.", usage);
         }
 
         // Otherwise: ledger update

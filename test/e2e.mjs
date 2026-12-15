@@ -344,8 +344,8 @@ console.log("\nScenario 5: saved instruction sets");
   const rc = (fn) => page.evaluate(fn);
 
   // Built-in "Sunday sermon" set is offered on first run
-  check("built-in 'Sunday sermon' set is offered on first run",
-    JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets))) === '["Sunday sermon"]' &&
+  check("built-in 'Sunday sermon' and 'Tuesday men's group' sets are offered on first run",
+    JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets))) === '["Sunday sermon","Tuesday men\'s group"]' &&
     (await page.locator('#setSelect option[value="Sunday sermon"]').count()) === 1);
   check("built-in set has no active selection until chosen", (await page.inputValue("#setSelect")) === "");
 
@@ -371,7 +371,7 @@ console.log("\nScenario 5: saved instruction sets");
   await page.locator("#frequency").evaluate((e) => { e.value = "4"; e.dispatchEvent(new Event("input")); });
   await page.fill("#setName", "1:1 coaching");
   await page.press("#setName", "Enter");
-  check("save a second set (Enter key)", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 3);
+  check("save a second set (Enter key)", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 4);
 
   // Load set 1 and verify every field + the UI
   await page.selectOption("#setSelect", "Board meeting");
@@ -394,7 +394,7 @@ console.log("\nScenario 5: saved instruction sets");
   // Persistence
   await page.reload();
   await page.click("#btnSettings");
-  check("sets and the active set survive a reload", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 3 && (await page.inputValue("#setSelect")) === "Board meeting");
+  check("sets and the active set survive a reload", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 4 && (await page.inputValue("#setSelect")) === "Board meeting");
 
   // Unsaved changes → confirm before switching
   await page.fill("#instructions", "temporary edit");
@@ -407,16 +407,16 @@ console.log("\nScenario 5: saved instruction sets");
   const exportPath = await dl.path();
   const exported = readFileSync(exportPath, "utf8");
   const parsed = JSON.parse(exported);
-  check("export file contains all three sets", parsed.type === "instruction-sets" && Object.keys(parsed.sets).length === 3);
+  check("export file contains all four sets", parsed.type === "instruction-sets" && Object.keys(parsed.sets).length === 4);
   check("export file contains no API keys", !exported.includes(TEST_KEYS.anthropic) && !exported.includes(TEST_KEYS.deepgram) && !/Key"/.test(exported));
 
   // Delete, then import back
   await page.selectOption("#setSelect", "Board meeting");
   await page.click("#btnDeleteSet");
-  check("delete removes the set", JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets).sort())) === '["1:1 coaching","Sunday sermon"]');
+  check("delete removes the set", JSON.stringify(await rc(() => Object.keys(window.__roomCopilot.sets).sort())) === '["1:1 coaching","Sunday sermon","Tuesday men\'s group"]');
   await page.setInputFiles("#importSetsFile", exportPath);
-  check("import restores sets (merge by name)", await waitFor(page, () => Object.keys(window.__roomCopilot.sets).length === 3, null, 5000) &&
-    /Imported 3 sets \(2 replaced\)/.test(await page.textContent("#toasts")));
+  check("import restores sets (merge by name)", await waitFor(page, () => Object.keys(window.__roomCopilot.sets).length === 4, null, 5000) &&
+    /Imported 4 sets \(3 replaced\)/.test(await page.textContent("#toasts")));
 
   // Bad file is rejected cleanly
   await page.setInputFiles("#importSetsFile", { name: "junk.json", mimeType: "application/json", buffer: Buffer.from('{"hello":1}') });
@@ -424,7 +424,7 @@ console.log("\nScenario 5: saved instruction sets");
 
   // New session clears the conversation but not the sets
   await page.click("#btnNewSession");
-  check("New session keeps saved sets", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 3 && (await rc(() => window.__roomCopilot.session.lines.length)) === 0);
+  check("New session keeps saved sets", (await rc(() => Object.keys(window.__roomCopilot.sets).length)) === 4 && (await rc(() => window.__roomCopilot.session.lines.length)) === 0);
 
   // Sunday sermon: loading it sets up a sermon-shaped prompt (settings drawer is still open here)
   await page.selectOption("#setSelect", "Sunday sermon");
@@ -508,6 +508,95 @@ console.log("\nScenario 6: fast mode and timing");
   check("tapping ⏱ shows the breakdown (for phones)", await waitFor(page, () => /→/.test(document.querySelector("#toasts").innerText), null, 3000));
   await page.screenshot({ path: path.join(shots, "desktop-timing.png") });
   check("no uncaught page errors (fast mode)", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
+/* =====================================================================
+ * Scenario 7: Bible verses + the "Tuesday men's group" set
+ * ===================================================================== */
+console.log("\nScenario 7: Bible verses and the men's group set");
+{
+  const ctx = await browser.newContext({ ...devices["Pixel 7"] });
+  await ctx.addInitScript(([b, k]) => {
+    if (!localStorage.getItem("roomCopilot.settings.v1")) localStorage.setItem("roomCopilot.settings.v1", JSON.stringify({
+      anthropicKey: k.anthropic, deepgramKey: k.deepgram, anthropicBaseURL: `${b}/anthropic`, bibleBaseURL: `${b}/bible`, esvBaseURL: `${b}/esv`,
+    }));
+  }, [base, TEST_KEYS]);
+  const page = await ctx.newPage();
+  const errors = []; watchErrors(page, errors);
+  await page.goto(base);
+  const rc = (fn, arg) => page.evaluate(fn, arg);
+  let t = 0;
+  const say = (text) => rc(([text, s]) => window.__roomCopilot.addLine({ speaker: 0, text, start: s, end: s + 2 }), [text, (t += 5)]);
+  const verseCards = () => rc(() => window.__roomCopilot.session.notes.filter((n) => n.kind === "verse").map((n) => n.text));
+
+  const parsed = await rc(() => ["Turn to John 3:16.", "Romans chapter eight, verse twenty-eight", "First Corinthians 13:4 through 7", "Jude 24",
+    "Psalm 23 is my favorite", "Mark 10 people came", "John three sixteen", "Psalm one hundred nineteen verse one hundred five"]
+    .map((x) => window.__roomCopilot.findScriptureRefs(x).map((r) => r.display).join("|")));
+  check("parser: spoken references found; chapter-only and names ignored", JSON.stringify(parsed) ===
+    JSON.stringify(["John 3:16", "Romans 8:28", "1 Corinthians 13:4-7", "Jude 1:24", "", "", "John 3:16", "Psalms 119:105"]), JSON.stringify(parsed));
+
+  await page.click("#btnSettings");
+  check("built-in 'Tuesday men's group' set is offered", (await rc(() => Object.keys(window.__roomCopilot.sets))).includes("Tuesday men's group"));
+  check("verse lookup is off by default", (await rc(() => window.__roomCopilot.S.verseLookup)) === false);
+  await page.selectOption("#setSelect", "Tuesday men's group");
+  const st = await rc(() => ({ S: window.__roomCopilot.S, chips: [...document.querySelectorAll('#presetChips .chip[aria-pressed="true"]')].map((c) => c.dataset.preset).sort(),
+    look: document.querySelector("#verseLookup").checked, opts: document.querySelectorAll("#bibleVersion option").length, hint: document.querySelector("#bibleVersionHint").textContent }));
+  check("men's group set: answers + commentary + connections, verses on, active, 60 words",
+    JSON.stringify(st.chips) === '["answers","commentary","connections"]' && st.S.verseLookup && st.look && st.S.frequency === 4 && st.S.maxWords === 60 && st.S.bibleVersion === "BSB", JSON.stringify(st.chips));
+  check("Bible version picker lists 10 versions with a source hint", st.opts === 10 && /bible-api\.com/.test(st.hint), st.hint);
+  await page.screenshot({ path: path.join(shots, "phone-bible-settings.png") });
+  await page.click("#settingsDrawer [data-close]");
+
+  // BSB from bible-api.com, reference split across two lines
+  await say("Let's open to Romans chapter eight,");
+  await say("verse twenty-eight, please.");
+  check("reference split over two lines → verse card (BSB)", await waitFor(page, () => window.__roomCopilot.session.notes.some((n) => n.kind === "verse"), null, 5000) &&
+    mock.log.bible.some((r) => r.ref === "Romans 8:28" && r.translation === "bsb"), JSON.stringify(mock.log.bible));
+  const first = (await verseCards())[0] || "";
+  check("verse card text: reference, version, cleaned text", /^Romans 8:28 \(BSB\)\nMock bsb text of Romans 8:28 with a line break\.$/.test(first), first);
+  await page.screenshot({ path: path.join(shots, "phone-verse-card.png") });
+
+  const nBible = mock.log.bible.length;
+  await say("Like Romans 8:28 says, all things work together.");
+  await say("Psalm 23 is a good one too.");
+  await say("And Genesis 1:99, whatever that is.");
+  await new Promise((r) => setTimeout(r, 800));
+  check("repeat within 10 min isn't fetched again; chapter-only isn't fetched", mock.log.bible.length === nBible + 1 && mock.log.bible.at(-1).ref === "Genesis 1:99");
+  check("a reference that doesn't exist is ignored quietly", (await verseCards()).length === 1 && !/Couldn't look up/.test(await page.textContent("#toasts")));
+
+  // ESV with a key
+  await page.click("#btnSettings");
+  await page.selectOption("#bibleVersion", "ESV");
+  check("ESV without a key: hint says it needs one", /Needs a free ESV API key/.test(await page.textContent("#bibleVersionHint")));
+  await page.fill("#esvKey", TEST_KEYS.esv);
+  await page.click("#settingsDrawer [data-close]");
+  await say("John 3:16 is the classic.");
+  check("ESV verses come from api.esv.org with the user's key", await waitFor(page, () => window.__roomCopilot.session.notes.filter((n) => n.kind === "verse").length === 2, null, 5000) &&
+    mock.log.esv.at(-1)?.q === "John 3:16" && mock.log.esv.at(-1)?.auth === `Token ${TEST_KEYS.esv}` && mock.log.esv.at(-1)?.params["include-short-copyright"] === "true");
+  check("ESV card", /^John 3:16 \(ESV\)\nMock ESV text of John 3:16\. \(ESV\)$/.test((await verseCards())[1] || ""), (await verseCards())[1]);
+
+  // NIV: no free API → Claude from memory, clearly marked
+  await page.click("#btnSettings");
+  await page.selectOption("#bibleVersion", "NIV");
+  await page.click("#settingsDrawer [data-close]");
+  const nA = mock.log.anthropic.length;
+  await say("Ephesians two, eight through nine.");
+  check("NIV verses are written by Claude and marked 'check the wording'", await waitFor(page, () => window.__roomCopilot.session.notes.filter((n) => n.kind === "verse").length === 3, null, 8000) &&
+    mock.log.anthropic.slice(nA).some((r) => r.kind === "verse" && /New International Version/.test(r.body.system) && JSON.stringify(r.body.messages).includes("Ephesians 2:8-9")) &&
+    /^Ephesians 2:8-9 \(NIV\)\n8 For it is by grace[^]*Check the wording\.\)$/.test((await verseCards())[2] || ""), (await verseCards())[2]);
+
+  // What Claude is told
+  const nB = mock.log.anthropic.length;
+  await page.click("#btnAsk");
+  await waitFor(page, (n) => window.__roomCopilot.session.notes.filter((x) => x.kind === "ask").length >= 1, null, 10000);
+  const sys = mock.log.anthropic.slice(nB).find((r) => r.kind === "ask")?.body.system || "";
+  check("Claude gets the men's group presets, the Bible version and the verse-card rule",
+    /Answer questions heard:/.test(sys) && /Bible commentary:/.test(sys) && /men's Bible study/.test(sys) && /New International Version \(NIV\)/.test(sys) && /verse card/.test(sys));
+  const userMsg = JSON.stringify(mock.log.anthropic.slice(nB).find((r) => r.kind === "ask")?.body.messages || "");
+  check("Claude sees the verse cards among earlier notes (so it won't repeat them)", /\(verse\) Romans 8:28 \(BSB\)/.test(userMsg));
+  check("verse cards are styled as their own kind", (await page.locator(".card .kind", { hasText: "verse" }).count()) === 3);
+  check("no uncaught page errors (Bible)", errors.length === 0, errors.join(" | "));
   await ctx.close();
 }
 
